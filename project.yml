@@ -1,0 +1,60 @@
+name: MacSMSLedger
+options:
+  bundleIdPrefix: com.local
+  deploymentTarget:
+    macOS: "13.0"
+  createIntermediateGroups: true
+packages:
+  Hummingbird:
+    url: https://github.com/hummingbird-project/hummingbird.git
+    from: 2.22.0
+targets:
+  MacSMSLedger:
+    type: application
+    platform: macOS
+    sources:
+      - path: MacSMSLedger
+        excludes:
+          - Resources
+    resources:
+      - path: MacSMSLedger/Resources
+    dependencies:
+      - package: Hummingbird
+        product: Hummingbird
+      - sdk: libsqlite3.tbd
+      - sdk: Security.framework
+      - sdk: ServiceManagement.framework
+      - sdk: CoreImage.framework
+    info:
+      path: Config/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.local.MacSMSLedger
+        PRODUCT_NAME: MacSMSLedger
+        MACOSX_DEPLOYMENT_TARGET: "13.0"
+        SWIFT_VERSION: "5.0"
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: NO
+  MacSMSLedgerTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: MacSMSLedgerTests
+    dependencies:
+      - target: MacSMSLedger
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.local.MacSMSLedgerTests
+        MACOSX_DEPLOYMENT_TARGET: "13.0"
+        SWIFT_VERSION: "5.0"
+schemes:
+  MacSMSLedger:
+    build:
+      targets:
+        MacSMSLedger: all
+        MacSMSLedgerTests: [test]
+    test:
+      targets:
+        - MacSMSLedgerTests

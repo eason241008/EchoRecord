@@ -1,0 +1,276 @@
+# EchoRecord — Mac 自动短信记账
+
+EchoRecord 是一个免费、本地运行的 macOS 13+ 菜单栏记账工具。它在用户明确授予权限后，以只读方式扫描 Mac 的 Messages 数据库，识别中国银行信用卡消费短信，将交易放入待确认队列，并通过 iPhone 个人热点提供私有手机网页。
+
+项目不包含 iPhone 原生 App，因此不受免费 iOS Personal Team 七天 provisioning profile 的限制；所有短信和账本数据都保存在自己的 Mac 上，不使用 iCloud、外部服务器或第三方 AI。
+
+## 当前实现状态
+
+第一版功能已经实现：
+
+- SwiftUI `MenuBarExtra` 菜单栏应用。
+- 登录后自动启动、暂停/立即扫描、扫描状态与错误提示。
+- 每 10 秒增量读取 `~/Library/Messages/chat.db`，扫描游标持久化。
+- Messages 数据库强制使用 SQLite 只读模式，不包含短信写入、修改或删除代码。
+- 支持 `text` 和现代 macOS `attributedBody` 中的短信正文提取。
+- 中国银行 VISA Apple Pay AUD 消费短信解析。
+- GUID、ROWID 和正文哈希去重。
+- 待确认、已确认、已忽略三种交易状态。
+- 商户分类规则、手动记账、编辑和删除。
+- 本月支出、交易数和分类汇总。
+- CSV 与 JSON 本地备份。
+- Hummingbird 2 嵌入式网页服务。
+- iPhone 热点地址检测、`.local` 地址优先和 IP 回退。
+- 一次性二维码配对、6 位 PIN、Keychain、12 小时会话和失败锁定。
+- 响应式手机网页与本地安全响应头。
+- 13 个单元测试，全部使用临时模拟数据库，不读取真实短信。
+
+## 产品目标
+
+### 使用场景
+
+1. iPhone 收到银行信用卡消费短信。
+2. Apple 的短信转发功能将 SMS 同步到同一 Apple Account 下的 Mac。
+3. EchoRecord 在 Mac 上发现新短信并提取金额、商户、日期和卡尾号。
+4. 识别结果进入待确认状态，不直接污染正式账本。
+5. Mac 连接 iPhone 个人热点后，用户在 iPhone Safari 中打开私有网页。
+6. 用户确认商户和分类，交易才计入月度统计。
+
+### 首版边界
+
+- Mac 和 iPhone 必须使用同一 Apple Account，并已开启短信转发。
+- 使用手机网页时，Mac 和 iPhone在身边，Mac 连接该 iPhone 的个人热点。
+- 不支持手机在外、Mac 留在家中的远程访问。
+- 只支持 AUD，不进行多币种或汇率换算。
+- 第一版只识别已提供的中国银行信用卡消费格式。
+- 商户名称以短信内容为准，例如 `McDona` 不猜测成完整名称。
+- 退款、撤销、预授权和其他银行格式只记录为未识别银行消息，不自动入账。
+- 不配置公网服务、HTTPS、Face ID、银行开放接口或短信过滤扩展。
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    A["iPhone 银行短信"] -->|"短信转发"| B["Mac Messages"]
+    B -->|"只读 SQLite"| C["MessagesDatabaseReader"]
+    C --> D["BankMessageParser"]
+    D -->|"识别成功"| E["LedgerStore / SQLite"]
+    D -->|"格式不支持"| F["未识别银行消息"]
+    E --> G["待确认交易"]
+    G -->|"用户确认"| H["正式账本与统计"]
+    E --> I["Hummingbird 本地服务"]
+    I -->|"个人热点"| J["iPhone Safari"]
+```
+
+### macOS 菜单栏程序
+
+- 使用 Swift、SwiftUI 和 `MenuBarExtra`。
+- 使用 `SMAppService.mainApp` 控制登录时启动。
+- 菜单栏显示运行状态、最后扫描时间、待确认数量、网络地址和当前 PIN。
+- 提供暂停、立即扫描、刷新地址、重置 PIN、重新生成配对二维码和权限设置入口。
+- App Sandbox 关闭，因为程序需要在用户授权后读取 Messages 数据库；Hardened Runtime 保持开启。
+
+### Messages 只读适配层
+
+- 默认数据库位置为 `~/Library/Messages/chat.db`。
+- 每次扫描都使用 `SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX` 打开。
+- 查询只包含 `SELECT`，没有 `INSERT`、`UPDATE`、`DELETE` 或写入型 `PRAGMA`。
+- 每批最多读取 500 条收到的信息，并将最后处理的 ROWID 保存到自己的账本数据库。
+- 即使短信正文为空或无法解码，扫描游标也会继续前进，避免卡死在同一批数据。
+- 只有正文包含 `【中国银行】` 或 `您的信用卡` 的候选消息才会存入账本数据库，普通私人短信不会被复制到 EchoRecord。
+- 适配层被单独隔离，因为 Messages 数据库结构不是 Apple 公开 API，macOS 大版本升级后可能需要调整。
+
+### 短信解析规则
+
+首版支持：
+
+```text
+您的信用卡5333VISA Apple Pay于2026年08月13日，在McDona消费AUD9.45元。【中国银行】
+```
+
+输出：
+
+| 字段 | 值 |
+| --- | --- |
+| 卡尾号 | `5333` |
+| 支付方式 | `VISA Apple Pay` |
+| 日期 | `2026-08-13` |
+| 商户 | `McDona` |
+| 金额 | `945` 分 |
+| 币种 | `AUD` |
+
+金额从字符串直接转换成整数分，不使用浮点数存储。解析器允许少量空格、中英文逗号和一位/两位小数差异，但必须完整匹配中国银行 AUD 消费格式。
+
+### 本地数据模型
+
+账本位于：
+
+```text
+~/Library/Application Support/MacSMSLedger/ledger.sqlite3
+```
+
+主要实体：
+
+- `ImportedMessage`：源 GUID、ROWID、正文哈希、银行短信原文、接收时间和解析状态。
+- `Transaction`：状态、类型、卡尾号、支付方式、交易日期、原始/确认商户、整数金额、分类和备注。
+- `Category`：分类名称与颜色。
+- `MerchantRule`：标准化商户键到分类的映射。
+
+交易状态固定为：
+
+- `pending`：短信已识别，等待用户确认。
+- `confirmed`：正式交易，进入统计和 CSV 导出。
+- `ignored`：用户确认不是有效支出，不进入统计。
+
+默认分类包括餐饮、交通、购物、账单、娱乐、医疗、教育、旅行和其他。
+
+### 私有网页服务
+
+- 使用 Hummingbird 2，并作为 macOS App 的一部分运行。
+- 服务只绑定当前选中的私有 IPv4 地址；没有热点或私有局域网时只绑定 `127.0.0.1`。
+- 优先显示能够解析到当前接口的 `.local` 地址，否则使用热点分配的数字 IP。
+- 网页资源随 App 打包，不引用 CDN、分析服务或其他外部 URL。
+- 使用 Content Security Policy、`nosniff`、`no-referrer`、禁止 iframe 和 `no-store`。
+
+主要接口：
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | `/api/status` | 查询当前网页会话 |
+| POST | `/api/login` | 使用 6 位 PIN 登录 |
+| POST | `/api/logout` | 注销当前会话 |
+| GET | `/api/dashboard` | 本月支出与分类汇总 |
+| GET | `/api/categories` | 分类列表 |
+| GET | `/api/pending` | 待确认交易 |
+| GET | `/api/transactions` | 已确认流水 |
+| POST | `/api/transactions/:id/confirm` | 确认交易并可建立商户规则 |
+| POST | `/api/transactions/:id/ignore` | 忽略待确认交易 |
+| POST | `/api/transactions/manual` | 手动记账 |
+| PUT | `/api/transactions/:id` | 编辑已确认交易 |
+| DELETE | `/api/transactions/:id` | 删除交易 |
+| GET | `/api/export.csv` | 导出已确认流水 |
+| GET | `/api/export.json` | 导出账本交易数据 |
+
+### 配对与 PIN
+
+- Mac 使用安全随机数生成一次性 128 位配对令牌，并显示为二维码。
+- iPhone 扫码成功后，配对令牌立即轮换，旧二维码不能再次使用。
+- 后续登录使用随机生成的 6 位数字 PIN。
+- PIN 和会话 HMAC 密钥存储在 macOS Keychain。
+- 网页只保存 `HttpOnly`、`SameSite=Strict` 会话 Cookie。
+- 会话有效期为 12 小时；重置 PIN 会注销所有会话。
+- 连续 5 次 PIN 错误后锁定 5 分钟。
+- 首版使用个人热点内 HTTP，因此只应在自己的热点且没有陌生设备时使用。
+
+## 在 Mac 上构建
+
+### 环境要求
+
+- macOS 13 或更高版本。
+- 最新稳定版 Xcode。
+- Homebrew。
+- 免费 Apple Account 即可；不需要付费 Apple Developer Program。
+
+### 生成 Xcode 工程
+
+```bash
+brew install xcodegen
+git clone https://github.com/eason241008/EchoRecord.git
+cd EchoRecord
+make project
+open MacSMSLedger.xcodeproj
+```
+
+在 Xcode 的 Signing & Capabilities 中选择自己的 Personal Team，或者选择 **Sign to Run Locally**，然后执行 Build & Run。
+
+### 安装与权限
+
+1. 在 Xcode 的 Products 分组中右键生成的 App，选择 **Show in Finder**。
+2. 将 App 复制到 `/Applications`，从该位置重新打开。
+3. 打开“系统设置 → 隐私与安全性 → 完全磁盘访问”。
+4. 为 `/Applications` 中的“短信账本”开启权限并重启 App。
+5. 在 iPhone 中打开“设置 → 信息 → 短信转发”，允许这台 Mac 接收短信。
+6. 在 Mac Messages 中确认已经使用同一 Apple Account 登录。
+7. 需要手机访问时，让 Mac 连接 iPhone 个人热点，点击菜单栏中的“刷新地址”。
+8. 展开配对二维码并使用 iPhone 扫描。
+
+登录项功能要求 App 位于 `/Applications`。如果在 Xcode DerivedData 路径直接运行，`SMAppService` 可能无法注册登录启动。
+
+## 使用流程
+
+1. 启动 App，菜单栏应显示“运行正常”或明确的权限错误。
+2. 点击“立即扫描”可以马上处理已同步短信，否则程序每 10 秒自动检查。
+3. 识别到消费后，菜单栏显示待确认数量。
+4. 手机扫码配对，或者在 Mac 浏览器中打开账本。
+5. 在“待确认”页面检查商户、选择分类，并决定是否记住商户规则。
+6. 确认后交易进入“流水”和本月统计。
+7. 在“备份”页面定期下载 CSV 或 JSON。
+
+## 测试与验收
+
+运行：
+
+```bash
+make test
+```
+
+测试目标包含以下场景：
+
+- 给定示例短信，准确解析卡尾号、支付方式、日期、商户与 `AUD 9.45`。
+- 接受空格、标点和一位小数差异，拒绝 USD、验证码和不完整格式。
+- 同一 GUID/ROWID 重复扫描不会产生重复交易。
+- 未识别消息不会创建交易。
+- 只有 `confirmed` 交易进入月度统计和 CSV。
+- 商户规则会为后续同名商户预选分类，但仍保持待确认。
+- 扫描游标可持久化。
+- 模拟 Messages 数据库只返回游标后的收到消息，并支持二进制 `attributedBody`。
+- 扫描器不会把普通私人短信复制到账本。
+- 配对令牌只能使用一次，会话能够注销。
+- PIN 登录正确，连续五次失败触发锁定。
+- CSV 金额使用两位小数，底层仍为整数分。
+
+真实设备验收还应包括：
+
+- 撤销完全磁盘访问时 App 不崩溃，并显示清晰提示。
+- Messages 数据库短暂锁定或不可用时，下一个扫描周期能够恢复。
+- Mac 重启后扫描游标和账本仍然存在。
+- Mac 连接 iPhone 热点后，Safari 能通过二维码访问。
+- 断开热点后，原热点地址不再提供账本。
+- Xcode 测试过程不读取或修改真实 Messages 数据库。
+
+## 隐私与安全说明
+
+- “完全磁盘访问”是 macOS 的广泛系统权限；EchoRecord 的实现只读取 Messages 数据库，但用户仍应只运行自己检查和构建的代码。
+- Messages 数据库属于 Apple 的非公开实现细节，不保证跨 macOS 版本兼容。
+- 本项目不是银行官方产品，不应作为审计、报税或争议处理的唯一记录。
+- 删除 App 不等于删除 `Application Support` 中的账本；需要清理时应先导出备份，再手动处理数据文件。
+- 不要将个人账本数据库、真实短信样本、PIN、配对 URL 或导出文件提交到 Git。
+
+## 项目结构
+
+```text
+MacSMSLedger/
+├── App/                     # App 生命周期和协调状态
+├── Messages/                # Messages 只读适配器和银行短信解析器
+├── Models/                  # 领域模型
+├── Persistence/             # SQLite 封装和账本仓库
+├── Services/                # 扫描、认证、网络与 Hummingbird 服务
+├── Views/                   # 菜单栏和二维码界面
+└── Resources/Web/           # 手机网页 HTML/CSS/JavaScript
+MacSMSLedgerTests/           # 模拟数据库和业务测试
+Config/Info.plist            # App 与隐私说明
+project.yml                  # XcodeGen 工程定义
+Makefile                     # 生成工程、测试和清理命令
+```
+
+## 后续路线
+
+1. 收集退款、撤销、预授权以及实体卡消费的脱敏样例，并增加独立解析规则。
+2. 增加更多银行模板，每家银行保持独立、可测试的 parser。
+3. 增加分页、日期筛选和更丰富的预算报表。
+4. 增加账本数据库加密和可选的本地 HTTPS。
+5. 如果未来需要 Mac 留在家中、手机远程访问，使用私人 VPN，而不是将端口直接暴露到公网。
+
+## 许可
+
+当前仓库仅供个人学习和自用。若要公开分发或接受他人贡献，请先添加明确的开源许可证和贡献说明。

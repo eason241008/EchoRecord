@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#16261f">
+  <title>短信账本</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="login-view" class="center-shell hidden">
+    <main class="login-card">
+      <div class="brand-mark">¥</div>
+      <p class="eyebrow">LOCAL LEDGER</p>
+      <h1>短信账本</h1>
+      <p class="muted">输入 Mac 菜单栏中显示的 6 位 PIN。</p>
+      <form id="login-form">
+        <label for="pin">网页 PIN</label>
+        <input id="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required>
+        <button type="submit" class="primary">解锁账本</button>
+      </form>
+      <p id="login-error" class="error" role="alert"></p>
+    </main>
+  </div>
+
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">PRIVATE · ON YOUR MAC</p>
+        <h1>短信账本</h1>
+      </div>
+      <button id="logout-button" class="ghost small">锁定</button>
+    </header>
+
+    <nav class="tabs" aria-label="账本页面">
+      <button data-tab="dashboard" class="active">概览</button>
+      <button data-tab="pending">待确认 <span id="pending-badge" class="badge hidden">0</span></button>
+      <button data-tab="transactions">流水</button>
+      <button data-tab="settings">备份</button>
+    </nav>
+
+    <main>
+      <section id="dashboard" class="panel active">
+        <div class="hero-card">
+          <p id="dashboard-month" class="eyebrow"></p>
+          <p class="hero-label">本月已确认支出</p>
+          <p id="dashboard-total" class="hero-amount">A$0.00</p>
+          <div class="hero-meta">
+            <span><strong id="dashboard-count">0</strong> 笔交易</span>
+            <span><strong id="dashboard-pending">0</strong> 笔待确认</span>
+          </div>
+        </div>
+        <div class="section-heading">
+          <div><p class="eyebrow">BREAKDOWN</p><h2>分类支出</h2></div>
+          <button id="refresh-button" class="ghost small">刷新</button>
+        </div>
+        <div id="category-breakdown" class="category-list empty-state">暂无已确认支出</div>
+      </section>
+
+      <section id="pending" class="panel">
+        <div class="section-heading">
+          <div><p class="eyebrow">REVIEW FIRST</p><h2>待确认交易</h2></div>
+        </div>
+        <p class="muted section-copy">短信识别结果不会直接进入统计。确认商户和分类后才会正式入账。</p>
+        <div id="pending-list" class="card-list"></div>
+      </section>
+
+      <section id="transactions" class="panel">
+        <div class="section-heading">
+          <div><p class="eyebrow">HISTORY</p><h2>已确认流水</h2></div>
+          <button id="add-button" class="primary compact">+ 手动记账</button>
+        </div>
+        <div id="transaction-list" class="card-list"></div>
+      </section>
+
+      <section id="settings" class="panel">
+        <div class="section-heading">
+          <div><p class="eyebrow">LOCAL BACKUP</p><h2>备份与隐私</h2></div>
+        </div>
+        <div class="settings-card">
+          <h3>导出账本</h3>
+          <p class="muted">建议定期导出。删除 Mac 上的应用不会自动上传或恢复这些数据。</p>
+          <div class="button-row">
+            <a class="primary button-link" href="/api/export.csv" download>下载 CSV</a>
+            <a class="ghost button-link" href="/api/export.json" download>下载 JSON</a>
+          </div>
+        </div>
+        <div class="settings-card privacy-note">
+          <h3>本地数据边界</h3>
+          <ul>
+            <li>短信数据库仅以只读模式打开。</li>
+            <li>网页只在当前个人热点或私有局域网中监听。</li>
+            <li>没有云端账号、外部分析或第三方 AI。</li>
+          </ul>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="transaction-dialog">
+    <form id="transaction-form" method="dialog">
+      <div class="dialog-heading">
+        <div><p class="eyebrow">TRANSACTION</p><h2 id="dialog-title">手动记账</h2></div>
+        <button id="dialog-close" type="button" class="icon-button" aria-label="关闭">×</button>
+      </div>
+      <input id="transaction-id" type="hidden">
+      <label for="merchant">商户</label>
+      <input id="merchant" required maxlength="120">
+      <label for="amount">金额（AUD）</label>
+      <input id="amount" type="number" min="0.01" step="0.01" inputmode="decimal" required>
+      <label for="date">日期</label>
+      <input id="date" type="date" required>
+      <label for="category">分类</label>
+      <select id="category"><option value="">未分类</option></select>
+      <label for="note">备注</label>
+      <textarea id="note" rows="3" maxlength="300"></textarea>
+      <p id="form-error" class="error" role="alert"></p>
+      <button type="submit" class="primary">保存交易</button>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>
