@@ -4,7 +4,7 @@ struct BankMessageParser: @unchecked Sendable {
     private let regex: NSRegularExpression
 
     init() {
-        let pattern = #"您的信用卡\s*(\d{4})\s*(VISA\s+Apple\s+Pay)\s*于\s*(\d{4}年\d{1,2}月\d{1,2}日)\s*[，,]\s*在\s*(.+?)\s*消费\s*AUD\s*(\d+(?:\.\d{1,2})?)\s*元\s*[。.]?\s*【中国银行】"#
+        let pattern = #"您的信用卡\s*(\d{4})(?:\s*(VISA\s+Apple\s+Pay))?\s*于\s*(\d{4}年\d{1,2}月\d{1,2}日)\s*[，,]\s*在\s*(.+?)\s*消费\s*AUD\s*(\d+(?:\.\d{1,2})?)\s*元\s*[。.]?\s*【中国银行】"#
         self.regex = try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
     }
 
@@ -13,7 +13,6 @@ struct BankMessageParser: @unchecked Sendable {
         let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
         guard let match = regex.firstMatch(in: text, range: fullRange), match.range == fullRange,
               let cardRange = Range(match.range(at: 1), in: text),
-              let methodRange = Range(match.range(at: 2), in: text),
               let dateRange = Range(match.range(at: 3), in: text),
               let merchantRange = Range(match.range(at: 4), in: text),
               let amountRange = Range(match.range(at: 5), in: text)
@@ -27,9 +26,13 @@ struct BankMessageParser: @unchecked Sendable {
         let merchant = String(text[merchantRange]).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !merchant.isEmpty else { return nil }
 
+        let paymentMethod = Range(match.range(at: 2), in: text).map {
+            String(text[$0]).replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        } ?? "信用卡"
+
         return ParsedBankTransaction(
             cardLast4: String(text[cardRange]),
-            paymentMethod: String(text[methodRange]).replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression),
+            paymentMethod: paymentMethod,
             purchasedAt: purchasedAt,
             merchantRaw: merchant,
             amountMinor: amountMinor,

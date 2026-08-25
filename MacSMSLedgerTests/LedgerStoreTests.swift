@@ -12,7 +12,9 @@ final class LedgerStoreTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        store = nil
         if let directory { try? FileManager.default.removeItem(at: directory) }
+        directory = nil
     }
 
     func testImportIsIdempotentAndStartsPending() async throws {
@@ -34,6 +36,34 @@ final class LedgerStoreTests: XCTestCase {
         let pendingCount = try await store.pendingCount()
         XCTAssertEqual(result, ImportResult(wasNew: true, parsed: false))
         XCTAssertEqual(pendingCount, 0)
+    }
+
+    func testReprocessesPreviouslyUnrecognizedMessageAfterParserExpansion() async throws {
+        let databaseURL = directory.appendingPathComponent("ledger.sqlite3")
+        let direct = try SQLiteConnection(url: databaseURL)
+        try direct.execute("""
+            INSERT INTO imported_messages(
+                source_guid, source_rowid, sender, body_hash, dedupe_fingerprint,
+                raw_text, received_at, parse_status, error_text
+            ) VALUES(
+                'legacy-direct-card', 99, '+8695566', 'legacy-hash', NULL,
+                '您的信用卡5333于2026年07月22日，在Optus消费AUD35.00元。【中国银行】',
+                '2026-07-22T00:00:00.000Z', 'unrecognized', '旧解析器不支持'
+            )
+        """)
+        direct.close()
+
+        let firstRecovery = try await store.reprocessUnrecognizedMessages()
+        let secondRecovery = try await store.reprocessUnrecognizedMessages()
+        XCTAssertEqual(firstRecovery, 1)
+        XCTAssertEqual(secondRecovery, 0)
+
+        let pending = try await store.transactions(state: .pending)
+        let recovered = try XCTUnwrap(pending.first)
+        XCTAssertEqual(pending.count, 1)
+        XCTAssertEqual(recovered.paymentMethod, "信用卡")
+        XCTAssertEqual(recovered.merchantRaw, "Optus")
+        XCTAssertEqual(recovered.amountMinor, 3_500)
     }
 
     func testOnlyConfirmedTransactionAppearsInDashboardAndExports() async throws {
@@ -79,6 +109,27 @@ final class LedgerStoreTests: XCTestCase {
         let pendingItems = try await store.transactions(state: .pending)
         XCTAssertEqual(pendingItems.count, 1)
         XCTAssertEqual(pendingItems.first?.categoryID, dining.id)
+    }
+
+    func testRememberedMerchantNameUpdatesHistoryAndFutureMessages() async throws {
+        _ = try await store.importMessage(sourceMessage(guid: "alias-1", rowID: 30))
+        _ = try await store.importMessage(sourceMessage(guid: "alias-2", rowID: 31))
+        let initial = try await store.transactions(state: .pending)
+        let first = try XCTUnwrap(initial.first { $0.sourceGUID == "alias-1" })
+
+        try await store.confirm(
+            id: first.id,
+            categoryID: nil,
+            merchantNormalized: "McDonald's",
+            createRule: false,
+            rememberMerchant: true
+        )
+
+        let existing = try await store.transactions()
+        XCTAssertTrue(existing.allSatisfy { $0.merchantNormalized == "McDonald's" })
+        _ = try await store.importMessage(sourceMessage(guid: "alias-3", rowID: 32))
+        let future = try await store.transactions(state: .pending)
+        XCTAssertTrue(future.allSatisfy { $0.merchantNormalized == "McDonald's" })
     }
 
     private func sourceMessage(guid: String, rowID: Int64) -> SourceMessage {

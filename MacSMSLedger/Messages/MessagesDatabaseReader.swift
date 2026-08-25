@@ -39,7 +39,7 @@ actor MessagesDatabaseReader {
             let database = try SQLiteConnection(url: databaseURL, readOnly: true)
             let statement = try database.prepare("""
                 SELECT m.ROWID,
-                       CASE WHEN m.guid IS NULL OR m.guid = '' THEN 'row-' || m.ROWID ELSE m.guid END,
+                       m.guid,
                        m.text,
                        m.attributedBody, m.date, h.id
                 FROM message m
@@ -52,8 +52,11 @@ actor MessagesDatabaseReader {
             var result: [SourceMessage] = []
             while try statement.step() {
                 let rowID = statement.int64(at: 0)
-                let guid = statement.string(at: 1) ?? "row-\(rowID)"
-                let text = statement.string(at: 2) ?? Self.decodeAttributedBody(statement.data(at: 3)) ?? ""
+                let guid = statement.string(at: 1).flatMap(Self.nonBlankValue)
+                let plainText = statement.string(at: 2)
+                let text = Self.nonBlankValue(plainText)
+                    ?? Self.decodeAttributedBody(statement.data(at: 3))
+                    ?? ""
                 result.append(SourceMessage(
                     rowID: rowID,
                     guid: guid,
@@ -80,6 +83,13 @@ actor MessagesDatabaseReader {
         let value = Double(raw)
         let seconds = abs(value) > 10_000_000_000 ? value / 1_000_000_000 : value
         return Date(timeIntervalSinceReferenceDate: seconds)
+    }
+
+    private static func nonBlankValue(_ value: String?) -> String? {
+        guard let value,
+              !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return value
     }
 
     private static func decodeAttributedBody(_ data: Data?) -> String? {

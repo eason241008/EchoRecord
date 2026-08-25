@@ -51,6 +51,9 @@ struct MenuBarView: View {
             }
             Text("网页：\(model.networkBinding.displayName)")
                 .font(.caption).foregroundStyle(.secondary)
+            Label(model.webServiceStatus.displayText, systemImage: webStatusIcon)
+                .font(.caption)
+                .foregroundStyle(webStatusColor)
         }
     }
 
@@ -59,9 +62,15 @@ struct MenuBarView: View {
             Label(text, systemImage: "exclamationmark.triangle.fill")
                 .font(.caption)
                 .foregroundStyle(.red)
-            Button("打开完全磁盘访问设置") { model.openFullDiskAccessSettings() }
-                .buttonStyle(.link)
-                .font(.caption)
+            if case .failed = model.webServiceStatus {
+                Button("重试网页服务") { model.refreshNetwork() }
+                    .buttonStyle(.link)
+                    .font(.caption)
+            } else {
+                Button("打开完全磁盘访问设置") { model.openFullDiskAccessSettings() }
+                    .buttonStyle(.link)
+                    .font(.caption)
+            }
         }
         .padding(10)
         .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
@@ -83,7 +92,18 @@ struct MenuBarView: View {
                 Spacer()
                 Button(showPairing ? "收起二维码" : "显示二维码") { showPairing.toggle() }
             }
-            if model.networkBinding.isLocalOnly {
+            if case .failed(let message) = model.webServiceStatus {
+                Text("网页服务暂不可用：\(message)")
+                    .font(.caption).foregroundStyle(.red)
+                Button("重新启动网页服务") { model.refreshNetwork() }
+            } else if model.webServiceStatus == .starting {
+                ProgressView("正在启动网页服务…")
+                    .font(.caption)
+            } else if model.webServiceStatus == .stopped {
+                Text("网页服务尚未启动。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("启动网页服务") { model.refreshNetwork() }
+            } else if model.networkBinding.isLocalOnly {
                 Text("未检测到个人热点或私有局域网。请先让 Mac 连接 iPhone 热点，再刷新地址。")
                     .font(.caption).foregroundStyle(.orange)
             } else if let url = model.serverURL {
@@ -112,6 +132,24 @@ struct MenuBarView: View {
                 Button("在 Mac 浏览器中打开账本") { model.openWebDashboard() }
                     .frame(maxWidth: .infinity)
             }
+        }
+    }
+
+    private var webStatusIcon: String {
+        switch model.webServiceStatus {
+        case .stopped: return "stop.circle"
+        case .starting: return "clock"
+        case .running: return "network"
+        case .failed: return "xmark.circle.fill"
+        }
+    }
+
+    private var webStatusColor: Color {
+        switch model.webServiceStatus {
+        case .running: return .green
+        case .failed: return .red
+        case .starting: return .orange
+        case .stopped: return .secondary
         }
     }
 

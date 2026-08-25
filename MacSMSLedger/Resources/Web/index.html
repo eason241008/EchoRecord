@@ -37,7 +37,7 @@
       <button data-tab="dashboard" class="active">概览</button>
       <button data-tab="pending">待确认 <span id="pending-badge" class="badge hidden">0</span></button>
       <button data-tab="transactions">流水</button>
-      <button data-tab="settings">备份</button>
+      <button data-tab="settings">设置</button>
     </nav>
 
     <main>
@@ -51,11 +51,23 @@
             <span><strong id="dashboard-pending">0</strong> 笔待确认</span>
           </div>
         </div>
+        <div id="overall-budget" class="budget-card hidden">
+          <div class="budget-heading"><span>每月总预算</span><strong id="budget-summary"></strong></div>
+          <div class="progress-track large"><div id="budget-progress" class="progress-fill"></div></div>
+        </div>
         <div class="section-heading">
           <div><p class="eyebrow">BREAKDOWN</p><h2>分类支出</h2></div>
-          <button id="refresh-button" class="ghost small">刷新</button>
+          <div class="dashboard-controls">
+            <label for="dashboard-month-select">查看月份</label>
+            <select id="dashboard-month-select" aria-label="选择概览月份"></select>
+            <button id="refresh-button" class="ghost small">刷新</button>
+          </div>
         </div>
         <div id="category-breakdown" class="category-list empty-state">暂无已确认支出</div>
+        <div class="section-heading">
+          <div><p class="eyebrow">SIX MONTHS</p><h2>支出趋势</h2></div>
+        </div>
+        <div id="monthly-trend" class="trend-chart" aria-label="最近六个月支出趋势"></div>
       </section>
 
       <section id="pending" class="panel">
@@ -64,6 +76,7 @@
         </div>
         <p class="muted section-copy">短信识别结果不会直接进入统计。确认商户和分类后才会正式入账。</p>
         <div id="pending-list" class="card-list"></div>
+        <button id="pending-more" class="ghost load-more hidden">加载更多</button>
       </section>
 
       <section id="transactions" class="panel">
@@ -71,7 +84,14 @@
           <div><p class="eyebrow">HISTORY</p><h2>已确认流水</h2></div>
           <button id="add-button" class="primary compact">+ 手动记账</button>
         </div>
+        <form id="transaction-filters" class="filter-card">
+          <label for="filter-from">从</label><input id="filter-from" type="date">
+          <label for="filter-to">到</label><input id="filter-to" type="date">
+          <button class="ghost" type="submit">筛选</button>
+          <button id="filter-clear" class="ghost" type="button">清除</button>
+        </form>
         <div id="transaction-list" class="card-list"></div>
+        <button id="transaction-more" class="ghost load-more hidden">加载更多</button>
       </section>
 
       <section id="settings" class="panel">
@@ -79,11 +99,28 @@
           <div><p class="eyebrow">LOCAL BACKUP</p><h2>备份与隐私</h2></div>
         </div>
         <div class="settings-card">
+          <h3>每月重复预算</h3>
+          <p class="muted">预算会用于当前月和趋势参考线，不会改写过去的支出。</p>
+          <form id="budget-form">
+            <label for="monthly-budget">总预算（AUD，留空即关闭）</label>
+            <input id="monthly-budget" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="例如 2500.00">
+            <div id="category-budget-fields" class="budget-fields"></div>
+            <p id="budget-error" class="error" role="alert"></p>
+            <button type="submit" class="primary compact">保存预算</button>
+          </form>
+        </div>
+        <div class="settings-card">
           <h3>导出账本</h3>
           <p class="muted">建议定期导出。删除 Mac 上的应用不会自动上传或恢复这些数据。</p>
           <div class="button-row">
             <a class="primary button-link" href="/api/export.csv" download>下载 CSV</a>
-            <a class="ghost button-link" href="/api/export.json" download>下载 JSON</a>
+            <a class="ghost button-link" href="/api/backup.json" download>下载完整 JSON 备份</a>
+          </div>
+          <div class="restore-box">
+            <p><strong>恢复完整备份</strong></p>
+            <p class="muted danger-copy">备份包含短信原文。恢复会整体替换当前账本，并退出所有网页会话。</p>
+            <input id="backup-file" type="file" accept="application/json,.json">
+            <button id="restore-button" type="button" class="ghost danger">验证并恢复</button>
           </div>
         </div>
         <div class="settings-card privacy-note">
@@ -107,6 +144,7 @@
       <input id="transaction-id" type="hidden">
       <label for="merchant">商户</label>
       <input id="merchant" required maxlength="120">
+      <label id="remember-merchant-row" class="checkbox-row hidden"><input id="remember-merchant" type="checkbox"> 记住这个店名，后续同一银行商户自动使用</label>
       <label for="amount">金额（AUD）</label>
       <input id="amount" type="number" min="0.01" step="0.01" inputmode="decimal" required>
       <label for="date">日期</label>

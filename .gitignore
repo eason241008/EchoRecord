@@ -4,3 +4,12 @@ build/
 *.xcuserstate
 xcuserdata/
 MacSMSLedger.xcodeproj/
+!MacSMSLedger.xcodeproj/
+MacSMSLedger.xcodeproj/*
+!MacSMSLedger.xcodeproj/project.xcworkspace/
+MacSMSLedger.xcodeproj/project.xcworkspace/*
+!MacSMSLedger.xcodeproj/project.xcworkspace/xcshareddata/
+MacSMSLedger.xcodeproj/project.xcworkspace/xcshareddata/*
+!MacSMSLedger.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
+MacSMSLedger.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/*
+!MacSMSLedger.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved

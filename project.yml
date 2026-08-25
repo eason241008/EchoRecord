@@ -2,12 +2,12 @@ name: MacSMSLedger
 options:
   bundleIdPrefix: com.local
   deploymentTarget:
-    macOS: "13.0"
+    macOS: "14.0"
   createIntermediateGroups: true
 packages:
   Hummingbird:
     url: https://github.com/hummingbird-project/hummingbird.git
-    from: 2.22.0
+    exactVersion: 2.26.0
 targets:
   MacSMSLedger:
     type: application
@@ -16,8 +16,9 @@ targets:
       - path: MacSMSLedger
         excludes:
           - Resources
-    resources:
-      - path: MacSMSLedger/Resources
+      - path: MacSMSLedger/Resources/Web
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: Hummingbird
         product: Hummingbird
@@ -27,11 +28,25 @@ targets:
       - sdk: CoreImage.framework
     info:
       path: Config/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: zh_CN
+        CFBundleDisplayName: 短信账本
+        CFBundleExecutable: $(EXECUTABLE_NAME)
+        CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
+        CFBundleInfoDictionaryVersion: "6.0"
+        CFBundleName: $(PRODUCT_NAME)
+        CFBundlePackageType: APPL
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        LSMinimumSystemVersion: "14.0"
+        LSUIElement: true
+        NSAppDataUsageDescription: 短信账本需要只读访问“信息”数据库，以识别中国银行信用卡消费短信。应用不会修改或删除任何短信。
+        NSLocalNetworkUsageDescription: 短信账本需要在你的个人热点局域网中提供账本网页，仅供已配对的 iPhone 访问。
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.local.MacSMSLedger
         PRODUCT_NAME: MacSMSLedger
-        MACOSX_DEPLOYMENT_TARGET: "13.0"
+        MACOSX_DEPLOYMENT_TARGET: "14.0"
         SWIFT_VERSION: "5.0"
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: YES
@@ -47,8 +62,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.local.MacSMSLedgerTests
-        MACOSX_DEPLOYMENT_TARGET: "13.0"
+        MACOSX_DEPLOYMENT_TARGET: "14.0"
         SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   MacSMSLedger:
     build:

@@ -29,6 +29,33 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(result.paymentMethod, "VISA Apple Pay")
     }
 
+    func testAcceptsDirectCardPurchaseWithoutPaymentMethod() throws {
+        let result = try XCTUnwrap(BankMessageParser().parse(
+            "您的信用卡5333于2026年07月22日，在Optus消费AUD35.00元。【中国银行】"
+        ))
+
+        XCTAssertEqual(result.cardLast4, "5333")
+        XCTAssertEqual(result.paymentMethod, "信用卡")
+        XCTAssertEqual(result.merchantRaw, "Optus")
+        XCTAssertEqual(result.amountMinor, 3_500)
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Australia/Sydney")!
+        let components = calendar.dateComponents([.year, .month, .day], from: result.purchasedAt)
+        XCTAssertEqual(components.year, 2026)
+        XCTAssertEqual(components.month, 7)
+        XCTAssertEqual(components.day, 22)
+    }
+
+    func testAcceptsCurrentApplePayTemplate() throws {
+        let result = try XCTUnwrap(BankMessageParser().parse(
+            "您的信用卡5333VISA Apple Pay于2026年08月16日，在WW MET消费AUD2.50元。【中国银行】"
+        ))
+        XCTAssertEqual(result.paymentMethod, "VISA Apple Pay")
+        XCTAssertEqual(result.merchantRaw, "WW MET")
+        XCTAssertEqual(result.amountMinor, 250)
+    }
+
     func testRejectsUnrelatedAndMalformedMessages() {
         let parser = BankMessageParser()
         XCTAssertNil(parser.parse("验证码 123456，请勿泄露"))

@@ -103,6 +103,13 @@ actor AuthenticationService {
         sessions = sessions.filter { !Self.constantTimeEqual($0.value.digest, target) }
     }
 
+    /// Invalidates every browser session without changing the user's PIN.
+    /// A successful ledger restore calls this so a browser cannot continue
+    /// using credentials that pre-date the restored data set.
+    func revokeAllSessions() {
+        sessions.removeAll()
+    }
+
     private func createSession() throws -> String {
         let token = Self.randomToken(bytes: 32)
         let digest = try digest(token)

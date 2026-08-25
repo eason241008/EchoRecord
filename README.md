@@ -1,6 +1,6 @@
 # EchoRecord — Mac 自动短信记账
 
-EchoRecord 是一个免费、本地运行的 macOS 13+ 菜单栏记账工具。它在用户明确授予权限后，以只读方式扫描 Mac 的 Messages 数据库，识别中国银行信用卡消费短信，将交易放入待确认队列，并通过 iPhone 个人热点提供私有手机网页。
+EchoRecord 是一个免费、本地运行的 macOS 14+ 菜单栏记账工具。它在用户明确授予权限后，以只读方式扫描 Mac 的 Messages 数据库，识别中国银行信用卡消费短信，将交易放入待确认队列，并通过 iPhone 个人热点提供私有手机网页。
 
 项目不包含 iPhone 原生 App，因此不受免费 iOS Personal Team 七天 provisioning profile 的限制；所有短信和账本数据都保存在自己的 Mac 上，不使用 iCloud、外部服务器或第三方 AI。
 
@@ -10,20 +10,21 @@ EchoRecord 是一个免费、本地运行的 macOS 13+ 菜单栏记账工具。�
 
 - SwiftUI `MenuBarExtra` 菜单栏应用。
 - 登录后自动启动、暂停/立即扫描、扫描状态与错误提示。
-- 每 10 秒增量读取 `~/Library/Messages/chat.db`，扫描游标持久化。
+- 每 10 秒增量读取 `~/Library/Messages/chat.db`，扫描游标持久化；识别 `95566`、`+8695566`、`+86（955）66` 等中国银行号码格式。
 - Messages 数据库强制使用 SQLite 只读模式，不包含短信写入、修改或删除代码。
 - 支持 `text` 和现代 macOS `attributedBody` 中的短信正文提取。
 - 中国银行 VISA Apple Pay AUD 消费短信解析。
 - GUID、ROWID 和正文哈希去重。
 - 待确认、已确认、已忽略三种交易状态。
-- 商户分类规则、手动记账、编辑和删除。
-- 本月支出、交易数和分类汇总。
-- CSV 与 JSON 本地备份。
+- 商户分类规则、持久化商户别名、手动记账、编辑和删除。
+- 可选月份的支出、交易数、分类及商户汇总、月度/分类预算与六个月趋势。
+- 流水默认显示今天至一周前的记录，并支持自定义日期筛选与稳定游标分页。
+- CSV 数据导出与版本化 JSON 本地备份/整体恢复。
 - Hummingbird 2 嵌入式网页服务。
 - iPhone 热点地址检测、`.local` 地址优先和 IP 回退。
 - 一次性二维码配对、6 位 PIN、Keychain、12 小时会话和失败锁定。
 - 响应式手机网页与本地安全响应头。
-- 13 个单元测试，全部使用临时模拟数据库，不读取真实短信。
+- 完整的单元与 Web API 集成测试，全部使用临时模拟数据库，不读取真实短信。
 
 ## 产品目标
 
@@ -43,7 +44,7 @@ EchoRecord 是一个免费、本地运行的 macOS 13+ 菜单栏记账工具。�
 - 不支持手机在外、Mac 留在家中的远程访问。
 - 只支持 AUD，不进行多币种或汇率换算。
 - 第一版只识别已提供的中国银行信用卡消费格式。
-- 商户名称以短信内容为准，例如 `McDona` 不猜测成完整名称。
+- 初次识别的商户名称以短信内容为准；用户可将 `McDona` 等银行描述改成真实店名并记住，之后同一原始商户会自动使用该名称。
 - 退款、撤销、预授权和其他银行格式只记录为未识别银行消息，不自动入账。
 - 不配置公网服务、HTTPS、Face ID、银行开放接口或短信过滤扩展。
 
@@ -115,6 +116,8 @@ flowchart LR
 - `Transaction`：状态、类型、卡尾号、支付方式、交易日期、原始/确认商户、整数金额、分类和备注。
 - `Category`：分类名称与颜色。
 - `MerchantRule`：标准化商户键到分类的映射。
+- `MerchantAlias`：银行原始商户键到用户确认店名的映射，并用于后续短信与历史汇总。
+- `BudgetSetting` 与 `CategoryBudget`：按月自动重复的总预算和分类预算，金额以整数分保存。
 
 交易状态固定为：
 
@@ -139,17 +142,26 @@ flowchart LR
 | GET | `/api/status` | 查询当前网页会话 |
 | POST | `/api/login` | 使用 6 位 PIN 登录 |
 | POST | `/api/logout` | 注销当前会话 |
-| GET | `/api/dashboard` | 本月支出与分类汇总 |
+| GET | `/api/dashboard` | 指定月份的预算进度、分类/商户汇总与六个月趋势 |
 | GET | `/api/categories` | 分类列表 |
-| GET | `/api/pending` | 待确认交易 |
-| GET | `/api/transactions` | 已确认流水 |
+| GET | `/api/pending` | 分页查询待确认交易 |
+| GET | `/api/transactions` | 按日期筛选并分页查询已确认流水 |
+| GET / PUT | `/api/budgets` | 查询或整体更新月度预算 |
 | POST | `/api/transactions/:id/confirm` | 确认交易并可建立商户规则 |
 | POST | `/api/transactions/:id/ignore` | 忽略待确认交易 |
 | POST | `/api/transactions/manual` | 手动记账 |
 | PUT | `/api/transactions/:id` | 编辑已确认交易 |
 | DELETE | `/api/transactions/:id` | 删除交易 |
 | GET | `/api/export.csv` | 导出已确认流水 |
-| GET | `/api/export.json` | 导出账本交易数据 |
+| GET | `/api/backup.json` | 下载版本化完整账本备份 |
+| GET | `/api/export.json` | 完整账本备份的兼容地址 |
+| POST | `/api/backup/restore` | 校验并整体恢复账本备份 |
+
+`/api/pending` 和 `/api/transactions` 返回 `{ items, nextCursor }`。可使用 `limit`（默认 50，最大 200）与不透明的 `cursor` 继续加载；流水接口还支持 `from`、`to` 两个 `YYYY-MM-DD` 闭区间参数，日期按 `Australia/Sydney` 账本时区解释。网页首次打开时默认填写今天和一周前，用户仍可清除或改成任意范围。
+
+`/api/dashboard` 可使用 `month=YYYY-MM` 选择账本月份。网页概览会列出最早和最晚已确认交易之间的连续月份；切换后，总支出、交易数、分类、商户明细及六个月趋势都以所选月份为准。
+
+确认或编辑短信交易时可发送 `rememberMerchant: true`。应用会以不可变的银行原始商户描述为键保存当前店名，并同步用于历史同源交易及未来新短信；短信原文不会被修改。
 
 ### 配对与 PIN
 
@@ -158,7 +170,7 @@ flowchart LR
 - 后续登录使用随机生成的 6 位数字 PIN。
 - PIN 和会话 HMAC 密钥存储在 macOS Keychain。
 - 网页只保存 `HttpOnly`、`SameSite=Strict` 会话 Cookie。
-- 会话有效期为 12 小时；重置 PIN 会注销所有会话。
+- 会话有效期为 12 小时；重置 PIN 会注销所有会话。整体恢复账本也会注销会话并轮换旧二维码配对令牌。
 - 连续 5 次 PIN 错误后锁定 5 分钟。
 - 首版使用个人热点内 HTTP，因此只应在自己的热点且没有陌生设备时使用。
 
@@ -166,7 +178,7 @@ flowchart LR
 
 ### 环境要求
 
-- macOS 13 或更高版本。
+- macOS 14 或更高版本（Hummingbird 2 的最低要求）。
 - 最新稳定版 Xcode。
 - Homebrew。
 - 免费 Apple Account 即可；不需要付费 Apple Developer Program。
@@ -180,6 +192,15 @@ cd EchoRecord
 make project
 open MacSMSLedger.xcodeproj
 ```
+
+命令行 Debug 构建和本机 ad-hoc 签名的 Release 构建可分别运行：
+
+```bash
+make build
+make release
+```
+
+Release App 位于 `build/DerivedData/Build/Products/Release/MacSMSLedger.app`。`make release` 会使用固定 Bundle ID 完成本机 ad-hoc 签名和严格签名校验，可复制到 `/Applications` 进行本机验收。重新构建并替换 App 后，macOS 可能要求重新确认完全磁盘访问。对外分发仍应使用 Developer ID 签名和公证。
 
 在 Xcode 的 Signing & Capabilities 中选择自己的 Personal Team，或者选择 **Sign to Run Locally**，然后执行 Build & Run。
 
@@ -204,7 +225,8 @@ open MacSMSLedger.xcodeproj
 4. 手机扫码配对，或者在 Mac 浏览器中打开账本。
 5. 在“待确认”页面检查商户、选择分类，并决定是否记住商户规则。
 6. 确认后交易进入“流水”和本月统计。
-7. 在“备份”页面定期下载 CSV 或 JSON。
+7. 在“设置”页面维护每月总预算与分类预算。
+8. 在“备份”区域定期下载 CSV 或 JSON；JSON 可在同一台 Mac、同一 Messages 数据源上整体恢复。
 
 ## 测试与验收
 
@@ -214,11 +236,14 @@ open MacSMSLedger.xcodeproj
 make test
 ```
 
+完整本地验证可运行 `make verify`，它会依次执行 Debug、Release、带覆盖率的全量测试和 Xcode 静态分析。
+
 测试目标包含以下场景：
 
 - 给定示例短信，准确解析卡尾号、支付方式、日期、商户与 `AUD 9.45`。
 - 接受空格、标点和一位小数差异，拒绝 USD、验证码和不完整格式。
 - 同一 GUID/ROWID 重复扫描不会产生重复交易。
+- 缺少 GUID 时仅使用发送者、正文哈希和接收时间的精确指纹兜底，相同正文的不同消费不会误删。
 - 未识别消息不会创建交易。
 - 只有 `confirmed` 交易进入月度统计和 CSV。
 - 商户规则会为后续同名商户预选分类，但仍保持待确认。
@@ -228,6 +253,10 @@ make test
 - 配对令牌只能使用一次，会话能够注销。
 - PIN 登录正确，连续五次失败触发锁定。
 - CSV 金额使用两位小数，底层仍为整数分。
+- 分页在相同交易时间下仍稳定且不重复，日期筛选覆盖月底与夏令时边界。
+- 总预算、分类预算、超预算与跨年六个月趋势正确计算。
+- JSON 备份能够完整往返；无效版本、损坏关系或恢复中断不会修改原账本。
+- 所有受保护的 Web API 都要求登录，并返回预期安全响应头。
 
 真实设备验收还应包括：
 
@@ -236,6 +265,10 @@ make test
 - Mac 重启后扫描游标和账本仍然存在。
 - Mac 连接 iPhone 热点后，Safari 能通过二维码访问。
 - 断开热点后，原热点地址不再提供账本。
+- 在手机网页中设置总预算和分类预算，确认交易后进度与六个月趋势同步更新。
+- 使用 51 条以上模拟或脱敏流水验证日期筛选、“加载更多”和稳定排序。
+- 下载 JSON 备份，新增一笔测试账目后整体恢复，确认账本、分类、规则、预算和扫描游标回到备份状态，旧网页会话被注销。
+- 将 App 放入 `/Applications` 后验证登录项开关；DerivedData 中运行时不把登录项失败视为产品缺陷。
 - Xcode 测试过程不读取或修改真实 Messages 数据库。
 
 ## 隐私与安全说明
@@ -245,6 +278,8 @@ make test
 - 本项目不是银行官方产品，不应作为审计、报税或争议处理的唯一记录。
 - 删除 App 不等于删除 `Application Support` 中的账本；需要清理时应先导出备份，再手动处理数据文件。
 - 不要将个人账本数据库、真实短信样本、PIN、配对 URL 或导出文件提交到 Git。
+- JSON 备份包含银行短信原文和完整账本，属于敏感明文文件。只应保存在自己控制的设备中，不要上传网盘、发送给他人或提交到 Git。
+- JSON 整体恢复首版只承诺同一台 Mac、同一 Messages 数据源；它不会恢复 Keychain PIN、配对令牌、会话或网络地址。
 
 ## 项目结构
 
@@ -267,9 +302,8 @@ Makefile                     # 生成工程、测试和清理命令
 
 1. 收集退款、撤销、预授权以及实体卡消费的脱敏样例，并增加独立解析规则。
 2. 增加更多银行模板，每家银行保持独立、可测试的 parser。
-3. 增加分页、日期筛选和更丰富的预算报表。
-4. 增加账本数据库加密和可选的本地 HTTPS。
-5. 如果未来需要 Mac 留在家中、手机远程访问，使用私人 VPN，而不是将端口直接暴露到公网。
+3. 增加账本数据库加密和可选的本地 HTTPS。
+4. 如果未来需要 Mac 留在家中、手机远程访问，使用私人 VPN，而不是将端口直接暴露到公网。
 
 ## 许可
 

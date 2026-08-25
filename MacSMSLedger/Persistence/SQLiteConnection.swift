@@ -21,7 +21,13 @@ final class SQLiteConnection {
     }
 
     deinit {
-        if let database { sqlite3_close(database) }
+        close()
+    }
+
+    func close() {
+        guard let database else { return }
+        sqlite3_close_v2(database)
+        self.database = nil
     }
 
     func execute(_ sql: String) throws {
@@ -53,6 +59,30 @@ final class SQLiteConnection {
             try? execute("ROLLBACK")
             throw error
         }
+    }
+
+    var userVersion: Int {
+        get throws {
+            let statement = try prepare("PRAGMA user_version")
+            guard try statement.step() else { return 0 }
+            return statement.int(at: 0)
+        }
+    }
+
+    func setUserVersion(_ version: Int) throws {
+        guard version >= 0 else { throw LedgerError.invalidInput("数据库版本无效") }
+        try execute("PRAGMA user_version = \(version)")
+    }
+
+    func columnExists(_ column: String, in table: String) throws -> Bool {
+        guard table.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else {
+            throw LedgerError.invalidInput("数据表名无效")
+        }
+        let statement = try prepare("PRAGMA table_info(\(table))")
+        while try statement.step() {
+            if statement.string(at: 1) == column { return true }
+        }
+        return false
     }
 
     var lastInsertRowID: Int64 { sqlite3_last_insert_rowid(database) }

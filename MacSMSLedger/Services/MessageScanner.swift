@@ -17,30 +17,55 @@ actor MessageScanner {
     }
 
     func scanOnce() async throws -> ScanOutcome {
-        var cursor = try await store.lastScannedRowID()
+        try Task.checkCancellation()
+        let recovered = try await store.reprocessUnrecognizedMessages()
+        let checkpoint = try await store.scanCheckpoint()
+        var cursor = checkpoint.cursor
         var scanned = 0
         var imported = 0
-        var recognized = 0
+        var recognized = recovered
 
         while true {
+            try Task.checkCancellation()
             let batch = try await reader.messages(after: cursor, limit: 500)
             guard !batch.isEmpty else { break }
-            for message in batch {
-                scanned += 1
-                if Self.isBankCandidate(message) {
-                    let result = try await store.importMessage(message)
-                    if result.wasNew { imported += 1 }
-                    if result.parsed { recognized += 1 }
-                }
-                cursor = max(cursor, message.rowID)
-                try await store.setLastScannedRowID(cursor)
+
+            try Task.checkCancellation()
+            let batchCursor = batch.reduce(cursor) { max($0, $1.rowID) }
+            let candidates = batch.filter(Self.isBankCandidate)
+            do {
+                let result = try await store.importBatch(
+                    candidates,
+                    advancingCursorTo: batchCursor,
+                    expectedRevision: checkpoint.revision
+                )
+                scanned += batch.count
+                imported += result.imported
+                recognized += result.recognized
+                cursor = result.lastScannedRowID
+            } catch LedgerError.staleDataset {
+                // A recovery/reset installed a new dataset while this batch was
+                // in flight. Leave the replacement checkpoint untouched; the
+                // next scheduled scan will start from its revision.
+                break
             }
             if batch.count < 500 { break }
         }
         return .init(scanned: scanned, imported: imported, recognized: recognized, highestRowID: cursor)
     }
 
-    private static func isBankCandidate(_ message: SourceMessage) -> Bool {
-        message.text.contains("【中国银行】") || message.text.contains("您的信用卡")
+    static func isBankCandidate(_ message: SourceMessage) -> Bool {
+        let senderIsAllowed = message.sender.map(isAllowedBankSender) ?? false
+        return senderIsAllowed
+            || message.text.contains("【中国银行】")
+            || message.text.contains("您的信用卡")
+    }
+
+    private static func isAllowedBankSender(_ sender: String) -> Bool {
+        let digitScalars = sender.unicodeScalars.filter {
+            CharacterSet.decimalDigits.contains($0)
+        }
+        let digits = String(String.UnicodeScalarView(digitScalars))
+        return digits == "95566" || digits == "8695566"
     }
 }
