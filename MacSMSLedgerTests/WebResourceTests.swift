@@ -35,4 +35,30 @@ final class WebResourceTests: XCTestCase {
         XCTAssertTrue(script.contains("dashboard-month-select"))
         XCTAssertTrue(script.contains("/api/dashboard?month="))
     }
+
+    func testWebUIExposesBudgetPlanningAndScheduledBillWorkflows() throws {
+        let scriptURL = try XCTUnwrap(
+            Bundle.main.url(forResource: "app", withExtension: "js", subdirectory: "Web")
+        )
+        let htmlURL = try XCTUnwrap(
+            Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Web")
+        )
+        let script = try String(contentsOf: scriptURL, encoding: .utf8)
+        let html = try String(contentsOf: htmlURL, encoding: .utf8)
+
+        XCTAssertTrue(script.contains("monthlyMinor"))
+        XCTAssertTrue(script.contains("rolloverEnabled"))
+        XCTAssertTrue(script.contains("goalMinor"))
+        XCTAssertTrue(script.contains("goalMonth"))
+        XCTAssertTrue(script.contains("scheduledRemainingMinor"))
+        XCTAssertTrue(script.contains("projectedMonthEndRemainingMinor"))
+        XCTAssertTrue(script.contains("/api/scheduled-bills"))
+        XCTAssertTrue(script.contains("/api/scheduled-bill-suggestions"))
+        XCTAssertTrue(script.contains("/confirm"))
+        XCTAssertTrue(script.contains("/dismiss"))
+        XCTAssertTrue(script.contains("escapeHTML(item.merchantName)"))
+        XCTAssertTrue(html.contains("预算计划用于安排支出，不代表银行账户中的真实余额"))
+        XCTAssertTrue(html.contains("可能的重复账单"))
+        XCTAssertTrue(script.contains("永久忽略"))
+    }
 }

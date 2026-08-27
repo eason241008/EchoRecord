@@ -32,6 +32,8 @@ final class AppModel: ObservableObject {
     @Published var errorText: String?
     @Published var lastScanAt: Date?
     @Published var pendingCount = 0
+    @Published var upcomingBillCount = 0
+    @Published var upcomingBillMinor: Int64 = 0
     @Published var isPaused = false
     @Published var networkBinding = NetworkBinding(interface: "lo0", address: "127.0.0.1", isLocalOnly: true)
     @Published var serverURL: URL?
@@ -171,6 +173,7 @@ final class AppModel: ObservableObject {
         }
         await updateWebServer(force: true)
         await refreshPendingCount()
+        await refreshPlanningSummary()
 
         while !Task.isCancelled {
             if !isPaused, let task = scheduleScan(restartingCurrent: false) {
@@ -178,6 +181,7 @@ final class AppModel: ObservableObject {
             }
             guard !Task.isCancelled else { break }
             await updateWebServer(force: false)
+            await refreshPlanningSummary()
             do { try await Task.sleep(for: .seconds(10)) }
             catch { break }
         }
@@ -225,6 +229,7 @@ final class AppModel: ObservableObject {
                 statusText = "运行正常，没有新短信"
             }
             await refreshPendingCount()
+            await refreshPlanningSummary()
         } catch is CancellationError {
             return
         } catch {
@@ -240,6 +245,18 @@ final class AppModel: ObservableObject {
         do { pendingCount = try await store.pendingCount() }
         catch {
             scanErrorText = error.localizedDescription
+            refreshErrorText()
+        }
+    }
+
+    private func refreshPlanningSummary() async {
+        do {
+            let summary = try await store.dashboard()
+            let unpaid = summary.scheduledOccurrences.filter { !$0.isPaid }
+            upcomingBillCount = unpaid.count
+            upcomingBillMinor = summary.scheduledRemainingMinor
+        } catch {
+            actionErrorText = error.localizedDescription
             refreshErrorText()
         }
     }

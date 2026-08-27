@@ -218,6 +218,110 @@ actor WebServerController {
             }
         }
 
+        router.get("/api/scheduled-bills") { request, _ -> Response in
+            guard await isAuthenticated(request, using: authentication) else { return unauthorizedResponse() }
+            do { return jsonResponse(try await store.scheduledBills()) }
+            catch { return ledgerErrorResponse(error) }
+        }
+
+        router.post("/api/scheduled-bills") { request, context -> Response in
+            guard await isAuthenticated(request, using: authentication) else { return unauthorizedResponse() }
+            do {
+                let input = try await request.decode(as: ScheduledBillRequest.self, context: context)
+                let bill = try await store.createScheduledBill(
+                    merchantName: input.merchantName,
+                    expectedAmountMinor: input.expectedAmountMinor,
+                    frequency: input.frequency,
+                    nextDueDate: try validatedLedgerDateString(input.nextDueDate, field: "nextDueDate"),
+                    isEnabled: input.isEnabled,
+                    note: input.note
+                )
+                return jsonResponse(CreateResponse(id: bill.id), status: .created)
+            } catch { return ledgerErrorResponse(error, defaultStatus: .badRequest) }
+        }
+
+        router.put("/api/scheduled-bills/:id") { request, context -> Response in
+            guard await isAuthenticated(request, using: authentication) else { return unauthorizedResponse() }
+            guard let id = context.parameters.get("id") else {
+                return errorResponse("缺少固定账单编号", status: .badRequest)
+            }
+            do {
+                let input = try await request.decode(as: ScheduledBillRequest.self, context: context)
+                try await store.updateScheduledBill(
+                    id: String(id),
+                    merchantName: input.merchantName,
+                    expectedAmountMinor: input.expectedAmountMinor,
+                    frequency: input.frequency,
+                    nextDueDate: try validatedLedgerDateString(input.nextDueDate, field: "nextDueDate"),
+                    isEnabled: input.isEnabled,
+                    note: input.note
+                )
+                return jsonResponse(APIMessage(message: "固定账单已更新"))
+            } catch { return ledgerErrorResponse(error, defaultStatus: .badRequest) }
+        }
+
+        router.delete("/api/scheduled-bills/:id") { request, context -> Response in
+            guard await isAuthenticated(request, using: authentication) else { return unauthorizedResponse() }
+            guard let id = context.parameters.get("id") else {
+                return errorResponse("缺少固定账单编号", status: .badRequest)
+            }
+            do {
+                try await store.deleteScheduledBill(id: String(id))
+                return jsonResponse(APIMessage(message: "固定账单已删除"))
+            } catch { return ledgerErrorResponse(error, defaultStatus: .badRequest) }
+        }
+
+        router.get("/api/scheduled-bill-suggestions") { request, _ -> Response in
+            guard await isAuthenticated(request, using: authentication) else { return unauthorizedResponse() }
+            do { return jsonResponse(try await store.scheduledBillSuggestions()) }
+            catch { return ledgerErrorResponse(error) }
+        }
+
+        router.post("/api/scheduled-bill-suggestions/:id/confirm") { request, context -> Response in
+            guard await isAuthenticated(request, using: authentication) else { return unauthorizedResponse() }
+            guard let id = context.parameters.get("id") else {
+                return errorResponse("缺少固定账单建议编号", status: .badRequest)
+            }
+            do {
+                let suggestionID = String(id)
+                let body = try await request.body.collect(upTo: 64 * 1_024)
+                let data = Data(body.readableBytesView)
+                let input = data.isEmpty ? nil : try JSONDecoder().decode(ScheduledBillRequest.self, from: data)
+                if let input {
+                    guard !input.merchantName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        throw LedgerError.invalidInput("账单商户不能为空")
+                    }
+                    guard input.expectedAmountMinor > 0 else {
+                        throw LedgerError.invalidInput("预计金额必须大于零")
+                    }
+                }
+                let nextDueDate = try input.map {
+                    try validatedLedgerDateString($0.nextDueDate, field: "nextDueDate")
+                }
+                let created = try await store.confirmScheduledBillSuggestion(
+                    id: suggestionID,
+                    merchantName: input?.merchantName,
+                    expectedAmountMinor: input?.expectedAmountMinor,
+                    frequency: input?.frequency,
+                    nextDueDate: nextDueDate,
+                    isEnabled: input?.isEnabled ?? true,
+                    note: input?.note
+                )
+                return jsonResponse(CreateResponse(id: created.id), status: .created)
+            } catch { return ledgerErrorResponse(error, defaultStatus: .badRequest) }
+        }
+
+        router.post("/api/scheduled-bill-suggestions/:id/dismiss") { request, context -> Response in
+            guard await isAuthenticated(request, using: authentication) else { return unauthorizedResponse() }
+            guard let id = context.parameters.get("id") else {
+                return errorResponse("缺少固定账单建议编号", status: .badRequest)
+            }
+            do {
+                try await store.dismissScheduledBillSuggestion(id: String(id))
+                return jsonResponse(APIMessage(message: "已忽略固定账单建议"))
+            } catch { return ledgerErrorResponse(error, defaultStatus: .badRequest) }
+        }
+
         router.post("/api/transactions/:id/confirm") { request, context -> Response in
             guard await isAuthenticated(request, using: authentication) else { return unauthorizedResponse() }
             guard let id = context.parameters.get("id") else { return errorResponse("缺少交易编号", status: .badRequest) }
@@ -405,6 +509,11 @@ actor WebServerController {
         return date
     }
 
+    private static func validatedLedgerDateString(_ value: String, field: String) throws -> String {
+        _ = try parseLedgerDate(value, field: field)
+        return value
+    }
+
     private static func parseLedgerMonth(_ value: String) throws -> Date {
         guard value.utf8.count == 7 else { throw LedgerError.invalidInput("month 必须使用 YYYY-MM") }
         return try parseLedgerDate("\(value)-01", field: "month")
@@ -464,6 +573,23 @@ actor WebServerController {
 
     private static func unauthorizedResponse() -> Response {
         errorResponse("需要登录", status: .unauthorized)
+    }
+
+    private static func ledgerErrorResponse(
+        _ error: Error,
+        defaultStatus: HTTPResponse.Status = .internalServerError
+    ) -> Response {
+        if let ledgerError = error as? LedgerError {
+            switch ledgerError {
+            case .notFound:
+                return errorResponse(ledgerError.localizedDescription, status: .notFound)
+            case .invalidInput, .invalidState, .unsupportedBackupVersion:
+                return errorResponse(ledgerError.localizedDescription, status: .badRequest)
+            case .database, .staleDataset:
+                break
+            }
+        }
+        return errorResponse(error.localizedDescription, status: defaultStatus)
     }
 
     private static func redirectResponse(to location: String, session: String) -> Response {

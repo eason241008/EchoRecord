@@ -142,15 +142,28 @@ final class WebAPIIntegrationTests: XCTestCase {
 
     func testBudgetValidationAndDashboardShape() async throws {
         try await withTestServer { baseURL, store, authentication, _ in
-            let formatter = ISO8601DateFormatter()
+            let categories = try await store.categories()
+            let dining = try XCTUnwrap(categories.first { $0.name == "餐饮" })
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: "Australia/Sydney")!
+            let currentMonthStart = try XCTUnwrap(calendar.date(from: calendar.dateComponents([.year, .month], from: Date())))
+            let previousMonthStart = try XCTUnwrap(calendar.date(byAdding: .month, value: -1, to: currentMonthStart))
+            let goalMonthStart = try XCTUnwrap(calendar.date(byAdding: .month, value: 4, to: currentMonthStart))
+            func monthName(_ date: Date) -> String {
+                let components = calendar.dateComponents([.year, .month], from: date)
+                return String(format: "%04d-%02d", components.year!, components.month!)
+            }
+            let currentMonth = monthName(currentMonthStart)
+            let previousMonth = monthName(previousMonthStart)
+            let goalMonth = monthName(goalMonthStart)
             _ = try await store.addManual(
-                merchant: "January", amountMinor: 1_000,
-                purchasedAt: try XCTUnwrap(formatter.date(from: "2025-01-10T01:00:00Z")),
+                merchant: "Previous month", amountMinor: 1_000,
+                purchasedAt: try XCTUnwrap(calendar.date(byAdding: .day, value: 9, to: previousMonthStart)),
                 categoryID: nil, note: nil
             )
             _ = try await store.addManual(
-                merchant: "February", amountMinor: 2_000,
-                purchasedAt: try XCTUnwrap(formatter.date(from: "2025-02-10T01:00:00Z")),
+                merchant: "Current month", amountMinor: 2_000,
+                purchasedAt: try XCTUnwrap(calendar.date(byAdding: .day, value: 9, to: currentMonthStart)),
                 categoryID: nil, note: nil
             )
             let cookie = try await self.login(baseURL: baseURL, authentication: authentication)
@@ -161,19 +174,270 @@ final class WebAPIIntegrationTests: XCTestCase {
             XCTAssertEqual(invalid.response.statusCode, 400)
             let valid = try await Self.request(
                 baseURL: baseURL, path: "/api/budgets", method: "PUT", cookie: cookie,
-                json: ["monthlyTotalMinor": 250_000, "categories": []]
+                json: [
+                    "monthlyTotalMinor": 250_000,
+                    "categories": [[
+                        "categoryID": dining.id,
+                        "monthlyMinor": 50_000,
+                        "rolloverEnabled": true,
+                        "goalMinor": 120_000,
+                        "goalMonth": goalMonth
+                    ]]
+                ]
             )
             XCTAssertEqual(valid.response.statusCode, 200)
-            XCTAssertEqual(try Self.decode(BudgetConfiguration.self, from: valid.data).monthlyTotalMinor, 250_000)
-            let dashboardResult = try await Self.request(baseURL: baseURL, path: "/api/dashboard?month=2025-02", cookie: cookie)
+            let configuration = try Self.decode(BudgetConfiguration.self, from: valid.data)
+            XCTAssertEqual(configuration.monthlyTotalMinor, 250_000)
+            XCTAssertEqual(configuration.categories.first?.monthlyMinor, 50_000)
+            XCTAssertEqual(configuration.categories.first?.rolloverEnabled, true)
+            XCTAssertEqual(configuration.categories.first?.goalMinor, 120_000)
+            XCTAssertEqual(configuration.categories.first?.goalMonth, goalMonth)
+            let invalidGoalMonth = try await Self.request(
+                baseURL: baseURL, path: "/api/budgets", method: "PUT", cookie: cookie,
+                json: [
+                    "monthlyTotalMinor": 250_000,
+                    "categories": [[
+                        "categoryID": dining.id, "monthlyMinor": 50_000,
+                        "rolloverEnabled": true, "goalMinor": 120_000, "goalMonth": "2025-13"
+                    ]]
+                ]
+            )
+            XCTAssertEqual(invalidGoalMonth.response.statusCode, 400)
+            _ = try await store.createScheduledBill(
+                merchantName: "Phone plan",
+                expectedAmountMinor: 3_500,
+                frequency: .monthly,
+                nextDueDate: "\(currentMonth)-20"
+            )
+            let dashboardResult = try await Self.request(baseURL: baseURL, path: "/api/dashboard?month=\(currentMonth)", cookie: cookie)
             let dashboard = try Self.decode(DashboardSummary.self, from: dashboardResult.data)
             XCTAssertEqual(dashboard.totalBudgetMinor, 250_000)
-            XCTAssertEqual(dashboard.month, "2025-02")
+            XCTAssertEqual(dashboard.month, currentMonth)
             XCTAssertEqual(dashboard.confirmedExpenseMinor, 2_000)
-            XCTAssertEqual(dashboard.availableMonths, ["2025-02", "2025-01"])
+            XCTAssertEqual(dashboard.scheduledRemainingMinor, 3_500)
+            XCTAssertEqual(dashboard.projectedMonthEndRemainingMinor, 244_500)
+            XCTAssertEqual(dashboard.scheduledOccurrences.count, 1)
+            let diningSummary = try XCTUnwrap(dashboard.byCategory.first { $0.categoryID == dining.id })
+            XCTAssertEqual(diningSummary.rolloverMinor, 0)
+            XCTAssertEqual(diningSummary.availableMinor, 50_000)
+            XCTAssertEqual(diningSummary.goal?.targetMinor, 120_000)
+            XCTAssertEqual(dashboard.availableMonths, [currentMonth, previousMonth])
             XCTAssertEqual(dashboard.trend.count, 6)
             let invalidMonth = try await Self.request(baseURL: baseURL, path: "/api/dashboard?month=2025-13", cookie: cookie)
             XCTAssertEqual(invalidMonth.response.statusCode, 400)
+        }
+    }
+
+    func testScheduledBillsAuthenticationValidationCRUDAndSuggestions() async throws {
+        try await withTestServer { baseURL, store, authentication, _ in
+            let protectedPaths = [
+                "/api/scheduled-bills",
+                "/api/scheduled-bill-suggestions"
+            ]
+            for path in protectedPaths {
+                let denied = try await Self.request(baseURL: baseURL, path: path)
+                XCTAssertEqual(denied.response.statusCode, 401, path)
+            }
+
+            let deniedCreate = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bills",
+                method: "POST",
+                json: Self.scheduledBillJSON()
+            )
+            XCTAssertEqual(deniedCreate.response.statusCode, 401)
+            let deniedUpdate = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bills/missing",
+                method: "PUT",
+                json: Self.scheduledBillJSON()
+            )
+            XCTAssertEqual(deniedUpdate.response.statusCode, 401)
+            let deniedDelete = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bills/missing",
+                method: "DELETE"
+            )
+            XCTAssertEqual(deniedDelete.response.statusCode, 401)
+            for path in [
+                "/api/scheduled-bill-suggestions/missing/confirm",
+                "/api/scheduled-bill-suggestions/missing/dismiss"
+            ] {
+                let denied = try await Self.request(baseURL: baseURL, path: path, method: "POST")
+                XCTAssertEqual(denied.response.statusCode, 401, path)
+            }
+
+            let cookie = try await self.login(baseURL: baseURL, authentication: authentication)
+            let invalidDate = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bills",
+                method: "POST",
+                cookie: cookie,
+                json: Self.scheduledBillJSON(nextDueDate: "2025-02-30")
+            )
+            XCTAssertEqual(invalidDate.response.statusCode, 400)
+            let invalidCadence = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bills",
+                method: "POST",
+                cookie: cookie,
+                json: Self.scheduledBillJSON(frequency: "daily")
+            )
+            XCTAssertEqual(invalidCadence.response.statusCode, 400)
+
+            let created = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bills",
+                method: "POST",
+                cookie: cookie,
+                json: Self.scheduledBillJSON()
+            )
+            XCTAssertEqual(created.response.statusCode, 201)
+            let id = try Self.decode(CreateResponse.self, from: created.data).id
+
+            let listed = try await Self.request(baseURL: baseURL, path: "/api/scheduled-bills", cookie: cookie)
+            XCTAssertEqual(listed.response.statusCode, 200)
+            let listObject = try XCTUnwrap(JSONSerialization.jsonObject(with: listed.data) as? [[String: Any]])
+            XCTAssertEqual(listObject.count, 1)
+            XCTAssertEqual(listObject.first?["id"] as? String, id)
+
+            let updated = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bills/\(id)",
+                method: "PUT",
+                cookie: cookie,
+                json: Self.scheduledBillJSON(merchantName: "Internet", nextDueDate: "2025-04-15")
+            )
+            XCTAssertEqual(updated.response.statusCode, 200)
+            let missingUpdate = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bills/missing",
+                method: "PUT",
+                cookie: cookie,
+                json: Self.scheduledBillJSON()
+            )
+            XCTAssertEqual(missingUpdate.response.statusCode, 404)
+
+            let suggestions = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bill-suggestions",
+                cookie: cookie
+            )
+            XCTAssertEqual(suggestions.response.statusCode, 200)
+
+            let formatter = ISO8601DateFormatter()
+            let recurringMerchants = [
+                "Video Subscription": 1_499,
+                "Gym Membership": 2_500,
+                "Cloud Storage": 999
+            ]
+            for (merchant, amount) in recurringMerchants {
+                for dateText in ["2026-05-01T02:00:00Z", "2026-06-01T02:00:00Z", "2026-07-01T02:00:00Z"] {
+                    _ = try await store.addManual(
+                        merchant: merchant,
+                        amountMinor: Int64(amount),
+                        purchasedAt: try XCTUnwrap(formatter.date(from: dateText)),
+                        categoryID: nil,
+                        note: nil
+                    )
+                }
+            }
+            let detectedResult = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bill-suggestions",
+                cookie: cookie
+            )
+            let detected = try Self.decode([ScheduledBillSuggestion].self, from: detectedResult.data)
+            XCTAssertEqual(detected.count, 3)
+            let confirmedSuggestion = try XCTUnwrap(detected.first)
+            let invalidConfirmation = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bill-suggestions/\(confirmedSuggestion.id)/confirm",
+                method: "POST",
+                cookie: cookie,
+                json: Self.scheduledBillJSON(
+                    merchantName: confirmedSuggestion.merchantName,
+                    expectedAmountMinor: 0,
+                    nextDueDate: confirmedSuggestion.nextDueDate,
+                    frequency: confirmedSuggestion.frequency.rawValue
+                )
+            )
+            XCTAssertEqual(invalidConfirmation.response.statusCode, 400)
+            let suggestionsAfterInvalid = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bill-suggestions",
+                cookie: cookie
+            )
+            XCTAssertTrue(
+                try Self.decode([ScheduledBillSuggestion].self, from: suggestionsAfterInvalid.data)
+                    .contains(where: { $0.id == confirmedSuggestion.id })
+            )
+            let confirmed = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bill-suggestions/\(confirmedSuggestion.id)/confirm",
+                method: "POST",
+                cookie: cookie,
+                json: Self.scheduledBillJSON(
+                    merchantName: "Edited recurring merchant",
+                    expectedAmountMinor: Int(confirmedSuggestion.expectedAmountMinor),
+                    nextDueDate: confirmedSuggestion.nextDueDate,
+                    frequency: confirmedSuggestion.frequency.rawValue,
+                    note: NSNull()
+                )
+            )
+            XCTAssertEqual(confirmed.response.statusCode, 201)
+            let defaultSuggestion = try XCTUnwrap(detected.dropFirst().first)
+            let defaultConfirmation = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bill-suggestions/\(defaultSuggestion.id)/confirm",
+                method: "POST",
+                cookie: cookie
+            )
+            XCTAssertEqual(defaultConfirmation.response.statusCode, 201)
+            let dismissedSuggestion = try XCTUnwrap(detected.dropFirst(2).first)
+            let dismissed = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bill-suggestions/\(dismissedSuggestion.id)/dismiss",
+                method: "POST",
+                cookie: cookie
+            )
+            XCTAssertEqual(dismissed.response.statusCode, 200)
+            let afterActions = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bill-suggestions",
+                cookie: cookie
+            )
+            XCTAssertEqual(try Self.decode([ScheduledBillSuggestion].self, from: afterActions.data), [])
+
+            let missingConfirmation = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bill-suggestions/missing/confirm",
+                method: "POST",
+                cookie: cookie
+            )
+            XCTAssertEqual(missingConfirmation.response.statusCode, 404)
+            let missingDismissal = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bill-suggestions/missing/dismiss",
+                method: "POST",
+                cookie: cookie
+            )
+            XCTAssertEqual(missingDismissal.response.statusCode, 404)
+
+            let deleted = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bills/\(id)",
+                method: "DELETE",
+                cookie: cookie
+            )
+            XCTAssertEqual(deleted.response.statusCode, 200)
+            let missingDelete = try await Self.request(
+                baseURL: baseURL,
+                path: "/api/scheduled-bills/\(id)",
+                method: "DELETE",
+                cookie: cookie
+            )
+            XCTAssertEqual(missingDelete.response.statusCode, 404)
         }
     }
 
@@ -262,6 +526,24 @@ final class WebAPIIntegrationTests: XCTestCase {
         let (data, response) = try await URLSession(configuration: configuration).data(for: request)
         guard let response = response as? HTTPURLResponse else { throw TestFailure.invalidResponse }
         return HTTPResult(response: response, data: data)
+    }
+
+    private static func scheduledBillJSON(
+        merchantName: String = "Phone plan",
+        expectedAmountMinor: Int = 3_500,
+        nextDueDate: String = "2025-03-15",
+        frequency: String = "monthly",
+        isEnabled: Bool = true,
+        note: Any = "Recurring"
+    ) -> [String: Any] {
+        [
+            "merchantName": merchantName,
+            "expectedAmountMinor": expectedAmountMinor,
+            "nextDueDate": nextDueDate,
+            "frequency": frequency,
+            "isEnabled": isEnabled,
+            "note": note
+        ]
     }
 
     private static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {

@@ -54,6 +54,14 @@ struct MenuBarView: View {
             Label(model.webServiceStatus.displayText, systemImage: webStatusIcon)
                 .font(.caption)
                 .foregroundStyle(webStatusColor)
+            if model.upcomingBillCount > 0 {
+                Label(
+                    "本月待付 \(model.upcomingBillCount) 项 · \(Self.money(model.upcomingBillMinor))",
+                    systemImage: "calendar.badge.clock"
+                )
+                .font(.caption)
+                .foregroundStyle(.orange)
+            }
         }
     }
 
@@ -166,5 +174,13 @@ struct MenuBarView: View {
                 Button("退出") { model.quit() }
             }
         }
+    }
+
+    private static func money(_ minor: Int64) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+        formatter.currencyCode = "AUD"
+        formatter.locale = Locale(identifier: "en_AU")
+        return formatter.string(from: NSNumber(value: Double(minor) / 100)) ?? "A$0.00"
     }
 }

@@ -37,7 +37,7 @@ final class LedgerEnhancementTests: XCTestCase {
         XCTAssertTrue(migratedCategories.contains { $0.id == 99 && $0.name == "自定义" })
 
         let checker = try SQLiteConnection(url: url, readOnly: true)
-        XCTAssertEqual(try checker.userVersion, 3)
+        XCTAssertEqual(try checker.userVersion, 4)
         XCTAssertTrue(try checker.columnExists("dedupe_fingerprint", in: "imported_messages"))
         let aliasTable = try checker.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'merchant_aliases'")
         XCTAssertTrue(try aliasTable.step())

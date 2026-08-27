@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 actor LedgerStore {
-    private static let databaseSchemaVersion = 3
+    private static let databaseSchemaVersion = 4
     private static let maximumBackupSize = 50 * 1_024 * 1_024
 
     private let database: SQLiteConnection
@@ -97,12 +97,64 @@ actor LedgerStore {
             CREATE TABLE IF NOT EXISTS category_budgets (
                 category_id INTEGER PRIMARY KEY REFERENCES categories(id) ON DELETE CASCADE,
                 monthly_limit_minor INTEGER NOT NULL CHECK(monthly_limit_minor > 0),
+                rollover_enabled INTEGER NOT NULL DEFAULT 0 CHECK(rollover_enabled IN (0, 1)),
+                rollover_start_month TEXT,
+                goal_minor INTEGER CHECK(goal_minor > 0),
+                goal_month TEXT,
+                goal_start_month TEXT,
                 updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS budget_month_snapshots (
+                month TEXT PRIMARY KEY,
+                monthly_total_minor INTEGER CHECK(monthly_total_minor > 0),
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS category_budget_snapshots (
+                month TEXT NOT NULL REFERENCES budget_month_snapshots(month) ON DELETE CASCADE,
+                category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+                monthly_minor INTEGER NOT NULL CHECK(monthly_minor > 0),
+                rollover_enabled INTEGER NOT NULL CHECK(rollover_enabled IN (0, 1)),
+                rollover_start_month TEXT,
+                goal_minor INTEGER CHECK(goal_minor > 0),
+                goal_month TEXT,
+                goal_start_month TEXT,
+                PRIMARY KEY(month, category_id)
+            );
+            CREATE TABLE IF NOT EXISTS scheduled_bills (
+                id TEXT PRIMARY KEY,
+                merchant_key TEXT NOT NULL UNIQUE,
+                merchant_name TEXT NOT NULL,
+                expected_amount_minor INTEGER NOT NULL CHECK(expected_amount_minor > 0),
+                frequency TEXT NOT NULL CHECK(frequency IN ('weekly', 'monthly', 'yearly')),
+                next_due_date TEXT NOT NULL,
+                is_enabled INTEGER NOT NULL CHECK(is_enabled IN (0, 1)),
+                note TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS dismissed_scheduled_bill_merchants (
+                merchant_key TEXT PRIMARY KEY,
+                dismissed_at TEXT NOT NULL
             );
             """)
 
             if try !database.columnExists("dedupe_fingerprint", in: "imported_messages") {
                 try database.execute("ALTER TABLE imported_messages ADD COLUMN dedupe_fingerprint TEXT")
+            }
+            if try !database.columnExists("rollover_enabled", in: "category_budgets") {
+                try database.execute("ALTER TABLE category_budgets ADD COLUMN rollover_enabled INTEGER NOT NULL DEFAULT 0 CHECK(rollover_enabled IN (0, 1))")
+            }
+            if try !database.columnExists("rollover_start_month", in: "category_budgets") {
+                try database.execute("ALTER TABLE category_budgets ADD COLUMN rollover_start_month TEXT")
+            }
+            if try !database.columnExists("goal_minor", in: "category_budgets") {
+                try database.execute("ALTER TABLE category_budgets ADD COLUMN goal_minor INTEGER CHECK(goal_minor > 0)")
+            }
+            if try !database.columnExists("goal_month", in: "category_budgets") {
+                try database.execute("ALTER TABLE category_budgets ADD COLUMN goal_month TEXT")
+            }
+            if try !database.columnExists("goal_start_month", in: "category_budgets") {
+                try database.execute("ALTER TABLE category_budgets ADD COLUMN goal_start_month TEXT")
             }
             try database.execute("""
             CREATE UNIQUE INDEX IF NOT EXISTS idx_imported_messages_fingerprint
@@ -482,7 +534,8 @@ actor LedgerStore {
         else { monthlyTotal = nil }
 
         let statement = try database.prepare("""
-            SELECT cb.category_id, c.name, cb.monthly_limit_minor
+            SELECT cb.category_id, c.name, cb.monthly_limit_minor, cb.rollover_enabled,
+                   cb.rollover_start_month, cb.goal_minor, cb.goal_month, cb.goal_start_month
             FROM category_budgets cb JOIN categories c ON c.id = cb.category_id
             ORDER BY c.name, cb.category_id
         """)
@@ -491,18 +544,32 @@ actor LedgerStore {
             categories.append(.init(
                 categoryID: statement.int64(at: 0),
                 categoryName: statement.string(at: 1) ?? "",
-                monthlyLimitMinor: statement.int64(at: 2)
+                monthlyMinor: statement.int64(at: 2),
+                rolloverEnabled: statement.int(at: 3) != 0,
+                rolloverStartMonth: statement.string(at: 4),
+                goalMinor: statement.string(at: 5) == nil ? nil : statement.int64(at: 5),
+                goalMonth: statement.string(at: 6),
+                goalStartMonth: statement.string(at: 7)
             ))
         }
         return BudgetConfiguration(monthlyTotalMinor: monthlyTotal, categories: categories)
     }
 
-    func replaceBudgets(monthlyTotalMinor: Int64?, categoryLimits: [CategoryBudgetInput]) throws {
+    func replaceBudgets(
+        monthlyTotalMinor: Int64?,
+        categoryLimits: [CategoryBudgetInput],
+        effectiveMonth: Date = Date()
+    ) throws {
         if let monthlyTotalMinor, monthlyTotalMinor <= 0 { throw LedgerError.invalidInput("总预算必须大于零") }
         let categoryIDs = categoryLimits.map(\.categoryID)
         guard Set(categoryIDs).count == categoryIDs.count else { throw LedgerError.invalidInput("分类预算不能重复") }
         guard categoryLimits.allSatisfy({ $0.monthlyLimitMinor > 0 }) else {
             throw LedgerError.invalidInput("分类预算必须大于零")
+        }
+        for item in categoryLimits {
+            if let goal = item.goalMinor, goal <= 0 { throw LedgerError.invalidInput("预算目标必须大于零") }
+            if let month = item.goalMonth { _ = try Self.parseMonth(month) }
+            if item.goalMinor == nil, item.goalMonth != nil { throw LedgerError.invalidInput("目标月份必须与目标金额同时设置") }
         }
 
         try database.inTransaction {
@@ -512,19 +579,79 @@ actor LedgerStore {
                 guard try category.step() else { throw LedgerError.invalidInput("预算包含不存在的分类") }
             }
             let now = isoFormatter.string(from: Date())
+            let currentMonth = monthBounds(containing: effectiveMonth).name
+            let existingSnapshot = try database.prepare("SELECT 1 FROM budget_month_snapshots WHERE month = ?")
+            try existingSnapshot.bind(currentMonth, at: 1)
+            let snapshotWasAlreadyCreated = try existingSnapshot.step()
+            let oldStatement = try database.prepare("""
+                SELECT category_id, rollover_enabled, rollover_start_month, goal_minor, goal_start_month
+                FROM category_budgets
+            """)
+            var oldValues: [Int64: (rollover: Bool, rolloverStart: String?, goal: Int64?, goalStart: String?)] = [:]
+            while try oldStatement.step() {
+                oldValues[oldStatement.int64(at: 0)] = (
+                    oldStatement.int(at: 1) != 0,
+                    oldStatement.string(at: 2),
+                    oldStatement.string(at: 3) == nil ? nil : oldStatement.int64(at: 3),
+                    oldStatement.string(at: 4)
+                )
+            }
             try database.execute("DELETE FROM category_budgets; DELETE FROM budget_settings;")
             if let monthlyTotalMinor {
                 let total = try database.prepare("INSERT INTO budget_settings(id, monthly_total_minor, updated_at) VALUES(1, ?, ?)")
                 try total.bind(monthlyTotalMinor, at: 1).bind(now, at: 2)
                 _ = try total.step()
             }
-            let category = try database.prepare("INSERT INTO category_budgets(category_id, monthly_limit_minor, updated_at) VALUES(?, ?, ?)")
+            let category = try database.prepare("""
+                INSERT INTO category_budgets(
+                    category_id, monthly_limit_minor, rollover_enabled, rollover_start_month,
+                    goal_minor, goal_month, goal_start_month, updated_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+            """)
             for item in categoryLimits {
+                let old = oldValues[item.categoryID]
+                let rolloverStart = item.rolloverEnabled
+                    ? (old?.rollover == true ? old?.rolloverStart ?? currentMonth : currentMonth)
+                    : nil
+                let goalStart = item.goalMinor.map { goal in
+                    old?.goal == goal ? old?.goalStart ?? currentMonth : currentMonth
+                }
                 try category.bind(item.categoryID, at: 1)
                     .bind(item.monthlyLimitMinor, at: 2)
-                    .bind(now, at: 3)
+                    .bind(item.rolloverEnabled ? 1 : 0, at: 3)
+                    .bind(rolloverStart, at: 4)
+                    .bind(item.goalMinor, at: 5)
+                    .bind(item.goalMonth, at: 6)
+                    .bind(goalStart, at: 7)
+                    .bind(now, at: 8)
                 _ = try category.step()
                 category.reset()
+            }
+            try ensureBudgetSnapshot(for: effectiveMonth)
+            // A snapshot freezes money values. Activation metadata may still begin
+            // in the current month so rollover and goal tracking are not delayed
+            // merely because the overview was opened before settings were saved.
+            if snapshotWasAlreadyCreated {
+                let metadata = try database.prepare("""
+                    UPDATE category_budget_snapshots
+                    SET rollover_enabled = ?, rollover_start_month = ?, goal_minor = ?,
+                        goal_month = ?, goal_start_month = ?
+                    WHERE month = ? AND category_id = ?
+                """)
+                for item in categoryLimits {
+                    let old = oldValues[item.categoryID]
+                    let rolloverStart = item.rolloverEnabled
+                        ? (old?.rollover == true ? old?.rolloverStart ?? currentMonth : currentMonth)
+                        : nil
+                    let goalStart = item.goalMinor.map { goal in
+                        old?.goal == goal ? old?.goalStart ?? currentMonth : currentMonth
+                    }
+                    try metadata.bind(item.rolloverEnabled ? 1 : 0, at: 1)
+                        .bind(rolloverStart, at: 2).bind(item.goalMinor, at: 3)
+                        .bind(item.goalMonth, at: 4).bind(goalStart, at: 5)
+                        .bind(currentMonth, at: 6).bind(item.categoryID, at: 7)
+                    _ = try metadata.step(); metadata.reset()
+                }
             }
         }
     }
@@ -532,7 +659,7 @@ actor LedgerStore {
     func dashboard(for date: Date = Date()) throws -> DashboardSummary {
         let bounds = monthBounds(containing: date)
         let total = try spendingTotal(from: bounds.start, before: bounds.end)
-        let budget = try budgetConfiguration()
+        let budget = try budgetConfiguration(forMonth: bounds.start)
         let budgetByCategory = Dictionary(uniqueKeysWithValues: budget.categories.map { ($0.categoryID, $0.monthlyLimitMinor) })
 
         let merchantGrouped = try database.prepare("""
@@ -569,23 +696,34 @@ actor LedgerStore {
             let categoryID = grouped.string(at: 0) == nil ? nil : grouped.int64(at: 0)
             let amount = grouped.int64(at: 2)
             let limit = categoryID.flatMap { budgetByCategory[$0] }
+            let categoryBudget = categoryID.flatMap { id in budget.categories.first { $0.categoryID == id } }
+            let rollover = try categoryBudget.map { try rolloverMinor(for: $0, selectedMonth: bounds.start) } ?? 0
+            let available = limit.map { $0 + rollover }
             if let categoryID { seenCategoryIDs.insert(categoryID) }
             byCategory.append(.init(
                 categoryID: categoryID,
                 category: grouped.string(at: 1) ?? "未分类",
                 amountMinor: amount,
                 budgetMinor: limit,
-                remainingMinor: limit.map { $0 - amount },
+                rolloverMinor: rollover,
+                availableMinor: available,
+                remainingMinor: available.map { $0 - amount },
+                goal: try categoryBudget.flatMap { try goalProgress(for: $0, selectedMonth: bounds.start) },
                 merchants: merchantsByCategory[categoryID] ?? []
             ))
         }
         for item in budget.categories where !seenCategoryIDs.contains(item.categoryID) {
+            let rollover = try rolloverMinor(for: item, selectedMonth: bounds.start)
+            let available = item.monthlyLimitMinor + rollover
             byCategory.append(.init(
                 categoryID: item.categoryID,
                 category: item.categoryName,
                 amountMinor: 0,
                 budgetMinor: item.monthlyLimitMinor,
-                remainingMinor: item.monthlyLimitMinor,
+                rolloverMinor: rollover,
+                availableMinor: available,
+                remainingMinor: available,
+                goal: try goalProgress(for: item, selectedMonth: bounds.start),
                 merchants: []
             ))
         }
@@ -606,6 +744,9 @@ actor LedgerStore {
             ))
         }
 
+        let occurrences = try scheduledBillOccurrences(in: bounds.start)
+        let scheduledRemaining = occurrences.filter { !$0.isPaid }.reduce(Int64(0)) { $0 + $1.expectedAmountMinor }
+        let remaining = budget.monthlyTotalMinor.map { $0 - total.amount }
         return DashboardSummary(
             month: bounds.name,
             availableMonths: try dashboardMonths(including: date),
@@ -613,10 +754,181 @@ actor LedgerStore {
             pendingCount: try pendingCount(),
             transactionCount: total.count,
             totalBudgetMinor: budget.monthlyTotalMinor,
-            remainingMinor: budget.monthlyTotalMinor.map { $0 - total.amount },
+            remainingMinor: remaining,
+            scheduledRemainingMinor: scheduledRemaining,
+            projectedMonthEndRemainingMinor: remaining.map { $0 - scheduledRemaining },
             byCategory: byCategory,
+            scheduledOccurrences: occurrences,
             trend: trend
         )
+    }
+
+    func scheduledBills() throws -> [ScheduledBill] {
+        let statement = try database.prepare("""
+            SELECT id, merchant_key, merchant_name, expected_amount_minor, frequency,
+                   next_due_date, is_enabled, note, created_at, updated_at
+            FROM scheduled_bills ORDER BY is_enabled DESC, next_due_date, merchant_name
+        """)
+        var result: [ScheduledBill] = []
+        while try statement.step() { result.append(try decodeScheduledBill(statement)) }
+        return result
+    }
+
+    @discardableResult
+    func createScheduledBill(
+        merchantKey: String? = nil,
+        merchantName: String,
+        expectedAmountMinor: Int64,
+        frequency: ScheduledBillFrequency,
+        nextDueDate: String,
+        isEnabled: Bool = true,
+        note: String? = nil
+    ) throws -> ScheduledBill {
+        let name = merchantName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = (merchantKey?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? Self.merchantKey(name)
+        guard !name.isEmpty, !key.isEmpty else { throw LedgerError.invalidInput("账单商户不能为空") }
+        guard expectedAmountMinor > 0 else { throw LedgerError.invalidInput("预计金额必须大于零") }
+        _ = try Self.parseLedgerDate(nextDueDate)
+        let id = UUID().uuidString
+        let now = isoFormatter.string(from: Date())
+        let statement = try database.prepare("""
+            INSERT INTO scheduled_bills(
+                id, merchant_key, merchant_name, expected_amount_minor, frequency,
+                next_due_date, is_enabled, note, created_at, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """)
+        do {
+            try statement.bind(id, at: 1).bind(key, at: 2).bind(name, at: 3)
+                .bind(expectedAmountMinor, at: 4).bind(frequency.rawValue, at: 5)
+                .bind(nextDueDate, at: 6).bind(isEnabled ? 1 : 0, at: 7)
+                .bind(Self.cleanOptional(note), at: 8).bind(now, at: 9).bind(now, at: 10)
+            _ = try statement.step()
+        } catch {
+            throw LedgerError.invalidInput("该商户已经存在固定账单")
+        }
+        return try scheduledBill(id: id)
+    }
+
+    @discardableResult
+    func updateScheduledBill(
+        id: String,
+        merchantName: String,
+        expectedAmountMinor: Int64,
+        frequency: ScheduledBillFrequency,
+        nextDueDate: String,
+        isEnabled: Bool,
+        note: String?
+    ) throws -> ScheduledBill {
+        let name = merchantName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw LedgerError.invalidInput("账单商户不能为空") }
+        guard expectedAmountMinor > 0 else { throw LedgerError.invalidInput("预计金额必须大于零") }
+        _ = try Self.parseLedgerDate(nextDueDate)
+        let statement = try database.prepare("""
+            UPDATE scheduled_bills
+            SET merchant_name = ?, expected_amount_minor = ?, frequency = ?, next_due_date = ?,
+                is_enabled = ?, note = ?, updated_at = ?
+            WHERE id = ?
+        """)
+        try statement.bind(name, at: 1).bind(expectedAmountMinor, at: 2)
+            .bind(frequency.rawValue, at: 3).bind(nextDueDate, at: 4)
+            .bind(isEnabled ? 1 : 0, at: 5).bind(Self.cleanOptional(note), at: 6)
+            .bind(isoFormatter.string(from: Date()), at: 7).bind(id, at: 8)
+        _ = try statement.step()
+        guard sqliteChanges() > 0 else { throw LedgerError.notFound }
+        return try scheduledBill(id: id)
+    }
+
+    func deleteScheduledBill(id: String) throws {
+        let statement = try database.prepare("DELETE FROM scheduled_bills WHERE id = ?")
+        try statement.bind(id, at: 1)
+        _ = try statement.step()
+        guard sqliteChanges() > 0 else { throw LedgerError.notFound }
+    }
+
+    func scheduledBillSuggestions(referenceDate: Date = Date()) throws -> [ScheduledBillSuggestion] {
+        let existingStatement = try database.prepare("SELECT merchant_key FROM scheduled_bills")
+        var excluded = Set<String>()
+        while try existingStatement.step() {
+            if let value = existingStatement.string(at: 0) { excluded.insert(value) }
+        }
+        let dismissedStatement = try database.prepare("SELECT merchant_key FROM dismissed_scheduled_bill_merchants")
+        while try dismissedStatement.step() {
+            if let value = dismissedStatement.string(at: 0) { excluded.insert(value) }
+        }
+
+        let statement = try database.prepare("""
+            SELECT merchant_raw, merchant_normalized, purchased_at, amount_minor
+            FROM transactions
+            WHERE state = 'confirmed' AND kind = 'purchase'
+            ORDER BY purchased_at DESC, id DESC
+        """)
+        struct Sample { let merchantName: String; let date: Date; let amount: Int64 }
+        var groups: [String: [Sample]] = [:]
+        while try statement.step() {
+            guard let raw = statement.string(at: 0), let name = statement.string(at: 1),
+                  let dateText = statement.string(at: 2), let date = isoFormatter.date(from: dateText)
+            else { continue }
+            let key = Self.merchantKey(raw)
+            guard !key.isEmpty, !excluded.contains(key) else { continue }
+            groups[key, default: []].append(.init(merchantName: name, date: date, amount: statement.int64(at: 3)))
+        }
+
+        var suggestions: [ScheduledBillSuggestion] = []
+        for (key, samples) in groups where samples.count >= 3 {
+            let recent = Array(samples.prefix(3)).sorted { $0.date < $1.date }
+            guard let frequency = detectedFrequency(dates: recent.map(\.date)) else { continue }
+            let sortedAmounts = recent.map(\.amount).sorted()
+            let median = sortedAmounts[1]
+            guard sortedAmounts[2] - sortedAmounts[0] <= max(100, median / 10) else { continue }
+            guard var next = calendar.date(byAdding: frequency.calendarComponent, value: 1, to: recent[2].date) else { continue }
+            while next < referenceDate {
+                guard let advanced = calendar.date(byAdding: frequency.calendarComponent, value: 1, to: next), advanced > next else { break }
+                next = advanced
+            }
+            suggestions.append(.init(
+                id: Self.suggestionID(for: key), merchantKey: key,
+                merchantName: samples[0].merchantName, expectedAmountMinor: median,
+                frequency: frequency, nextDueDate: Self.ledgerDateString(next), sampleCount: samples.count
+            ))
+        }
+        return suggestions.sorted {
+            $0.nextDueDate == $1.nextDueDate ? $0.merchantName < $1.merchantName : $0.nextDueDate < $1.nextDueDate
+        }
+    }
+
+    @discardableResult
+    func confirmScheduledBillSuggestion(
+        id: String,
+        merchantName: String? = nil,
+        expectedAmountMinor: Int64? = nil,
+        frequency: ScheduledBillFrequency? = nil,
+        nextDueDate: String? = nil,
+        isEnabled: Bool = true,
+        note: String? = nil,
+        referenceDate: Date = Date()
+    ) throws -> ScheduledBill {
+        guard let suggestion = try scheduledBillSuggestions(referenceDate: referenceDate).first(where: { $0.id == id }) else {
+            throw LedgerError.notFound
+        }
+        return try createScheduledBill(
+            merchantKey: suggestion.merchantKey, merchantName: merchantName ?? suggestion.merchantName,
+            expectedAmountMinor: expectedAmountMinor ?? suggestion.expectedAmountMinor,
+            frequency: frequency ?? suggestion.frequency,
+            nextDueDate: nextDueDate ?? suggestion.nextDueDate, isEnabled: isEnabled, note: note
+        )
+    }
+
+    func dismissScheduledBillSuggestion(id: String, referenceDate: Date = Date()) throws {
+        guard let suggestion = try scheduledBillSuggestions(referenceDate: referenceDate).first(where: { $0.id == id }) else {
+            throw LedgerError.notFound
+        }
+        let statement = try database.prepare("""
+            INSERT INTO dismissed_scheduled_bill_merchants(merchant_key, dismissed_at) VALUES(?, ?)
+            ON CONFLICT(merchant_key) DO UPDATE SET dismissed_at = excluded.dismissed_at
+        """)
+        try statement.bind(suggestion.merchantKey, at: 1).bind(isoFormatter.string(from: Date()), at: 2)
+        _ = try statement.step()
     }
 
     func exportBackup(appVersion: String = "1.0") throws -> Data {
@@ -632,7 +944,10 @@ actor LedgerStore {
                 merchantAliases: try merchantAliasBackups(),
                 importedMessages: try importedMessageBackups(),
                 transactions: try allTransactions(),
-                budgets: try budgetConfiguration()
+                budgets: try budgetConfiguration(),
+                budgetSnapshots: try budgetSnapshotBackups(),
+                scheduledBills: try scheduledBills(),
+                dismissedScheduledBillMerchantKeys: try dismissedScheduledBillMerchantKeys()
             )
         )
         let encoder = JSONEncoder()
@@ -662,6 +977,10 @@ actor LedgerStore {
         guard !nextRevision.overflow else { throw LedgerError.database("数据集版本溢出") }
         try database.inTransaction {
             try database.execute("""
+                DELETE FROM dismissed_scheduled_bill_merchants;
+                DELETE FROM scheduled_bills;
+                DELETE FROM category_budget_snapshots;
+                DELETE FROM budget_month_snapshots;
                 DELETE FROM category_budgets;
                 DELETE FROM budget_settings;
                 DELETE FROM merchant_rules;
@@ -677,6 +996,9 @@ actor LedgerStore {
             try restoreMerchantRules(backup.payload.merchantRules)
             try restoreMerchantAliases(backup.payload.merchantAliases ?? [])
             try restoreBudgets(backup.payload.budgets)
+            try restoreBudgetSnapshots(backup.payload.budgetSnapshots ?? [])
+            try restoreScheduledBills(backup.payload.scheduledBills ?? [])
+            try restoreDismissedScheduledBillMerchantKeys(backup.payload.dismissedScheduledBillMerchantKeys ?? [])
             try setMetadataValue(String(backup.payload.metadata.lastScannedRowID), for: "last_scanned_rowid")
             try setMetadataValue(String(nextRevision.partialValue), for: "dataset_revision")
 
@@ -864,6 +1186,301 @@ actor LedgerStore {
         return (start, end, String(format: "%04d-%02d", components.year ?? 0, components.month ?? 0))
     }
 
+    private func ensureBudgetSnapshot(for date: Date) throws {
+        let bounds = monthBounds(containing: date)
+        let existing = try database.prepare("SELECT 1 FROM budget_month_snapshots WHERE month = ?")
+        try existing.bind(bounds.name, at: 1)
+        guard try !existing.step() else { return }
+
+        let total = try database.prepare("SELECT monthly_total_minor FROM budget_settings WHERE id = 1")
+        let hasTotal = try total.step()
+        let monthlyTotal: Int64? = hasTotal && total.string(at: 0) != nil ? total.int64(at: 0) : nil
+        let categoryCount = try database.prepare("SELECT COUNT(*) FROM category_budgets")
+        _ = try categoryCount.step()
+        guard hasTotal || categoryCount.int(at: 0) > 0 else { return }
+        let createdAt = isoFormatter.string(from: Date())
+        let insertMonth = try database.prepare("INSERT INTO budget_month_snapshots(month, monthly_total_minor, created_at) VALUES(?, ?, ?)")
+        try insertMonth.bind(bounds.name, at: 1).bind(monthlyTotal, at: 2).bind(createdAt, at: 3)
+        _ = try insertMonth.step()
+        let insertCategories = try database.prepare("""
+            INSERT INTO category_budget_snapshots(
+                month, category_id, monthly_minor, rollover_enabled, rollover_start_month,
+                goal_minor, goal_month, goal_start_month
+            )
+            SELECT ?, category_id, monthly_limit_minor, rollover_enabled, rollover_start_month,
+                   goal_minor, goal_month, goal_start_month
+            FROM category_budgets
+        """)
+        try insertCategories.bind(bounds.name, at: 1)
+        _ = try insertCategories.step()
+    }
+
+    private func budgetConfiguration(forMonth date: Date) throws -> BudgetConfiguration {
+        let month = monthBounds(containing: date).name
+        let snapshot = try database.prepare("SELECT 1 FROM budget_month_snapshots WHERE month = ?")
+        try snapshot.bind(month, at: 1)
+        if try !snapshot.step() {
+            let currentMonth = monthBounds(containing: Date()).name
+            if month == currentMonth {
+                try ensureBudgetSnapshot(for: date)
+            } else if month > currentMonth {
+                // Future months preview the current template without freezing it. A
+                // durable snapshot is only created once that month becomes current.
+                return try budgetConfiguration()
+            } else {
+                // A template configured later must never be presented as a
+                // historical budget that did not exist at the time.
+                return .init(monthlyTotalMinor: nil, categories: [])
+            }
+        }
+        let total = try database.prepare("SELECT monthly_total_minor FROM budget_month_snapshots WHERE month = ?")
+        try total.bind(month, at: 1)
+        let monthlyTotal: Int64? = try total.step() && total.string(at: 0) != nil ? total.int64(at: 0) : nil
+        let statement = try database.prepare("""
+            SELECT s.category_id, c.name, s.monthly_minor, s.rollover_enabled,
+                   s.rollover_start_month, s.goal_minor, s.goal_month, s.goal_start_month
+            FROM category_budget_snapshots s JOIN categories c ON c.id = s.category_id
+            WHERE s.month = ? ORDER BY c.name, s.category_id
+        """)
+        try statement.bind(month, at: 1)
+        var categories: [CategoryBudget] = []
+        while try statement.step() {
+            categories.append(.init(
+                categoryID: statement.int64(at: 0), categoryName: statement.string(at: 1) ?? "",
+                monthlyMinor: statement.int64(at: 2), rolloverEnabled: statement.int(at: 3) != 0,
+                rolloverStartMonth: statement.string(at: 4),
+                goalMinor: statement.string(at: 5) == nil ? nil : statement.int64(at: 5),
+                goalMonth: statement.string(at: 6), goalStartMonth: statement.string(at: 7)
+            ))
+        }
+        return .init(monthlyTotalMinor: monthlyTotal, categories: categories)
+    }
+
+    private func rolloverMinor(for budget: CategoryBudget, selectedMonth: Date) throws -> Int64 {
+        guard budget.rolloverEnabled, let startName = budget.rolloverStartMonth,
+              var cursor = try? Self.parseMonth(startName)
+        else { return 0 }
+        let selected = monthBounds(containing: selectedMonth).start
+        guard cursor < selected else { return 0 }
+        var balance: Int64 = 0
+        while cursor < selected {
+            let month = monthBounds(containing: cursor)
+            if let monthlyBudget = try categoryBudgetForCalculation(categoryID: budget.categoryID, month: cursor),
+               monthlyBudget.rolloverEnabled,
+               let enabledFrom = monthlyBudget.rolloverStartMonth, enabledFrom <= month.name {
+                balance += monthlyBudget.monthlyMinor - (try categorySpending(
+                    categoryID: budget.categoryID, from: month.start, before: month.end
+                ))
+            } else {
+                balance = 0
+            }
+            guard let next = calendar.date(byAdding: .month, value: 1, to: cursor), next > cursor else { break }
+            cursor = next
+        }
+        return balance
+    }
+
+    private func goalProgress(for budget: CategoryBudget, selectedMonth: Date) throws -> BudgetGoalProgress? {
+        guard let target = budget.goalMinor, let startName = budget.goalStartMonth,
+              var cursor = try? Self.parseMonth(startName)
+        else { return nil }
+        let selected = monthBounds(containing: selectedMonth).start
+        var planned: Int64 = 0
+        while cursor <= selected {
+            if let monthlyBudget = try categoryBudgetForCalculation(categoryID: budget.categoryID, month: cursor),
+               monthlyBudget.goalMinor != nil {
+                planned += monthlyBudget.monthlyMinor
+            }
+            guard let next = calendar.date(byAdding: .month, value: 1, to: cursor), next > cursor else { break }
+            cursor = next
+        }
+        planned = min(target, planned)
+        let remaining = max(0, target - planned)
+        let suggested: Int64
+        if remaining == 0 {
+            suggested = 0
+        } else if let targetMonth = budget.goalMonth, let targetDate = try? Self.parseMonth(targetMonth) {
+            let count = max(1, calendar.dateComponents([.month], from: selected, to: targetDate).month ?? 0)
+            suggested = (remaining + Int64(count) - 1) / Int64(count)
+        } else {
+            suggested = min(remaining, budget.monthlyMinor)
+        }
+        return .init(
+            targetMinor: target, targetMonth: budget.goalMonth, plannedMinor: planned,
+            remainingMinor: remaining, suggestedMonthlyMinor: suggested
+        )
+    }
+
+    private func categoryBudgetForCalculation(categoryID: Int64, month date: Date) throws -> CategoryBudget? {
+        let month = monthBounds(containing: date).name
+        let snapshot = try database.prepare("""
+            SELECT s.category_id, c.name, s.monthly_minor, s.rollover_enabled,
+                   s.rollover_start_month, s.goal_minor, s.goal_month, s.goal_start_month
+            FROM category_budget_snapshots s JOIN categories c ON c.id = s.category_id
+            WHERE s.month = ? AND s.category_id = ?
+        """)
+        try snapshot.bind(month, at: 1).bind(categoryID, at: 2)
+        if try snapshot.step() {
+            return .init(
+                categoryID: snapshot.int64(at: 0), categoryName: snapshot.string(at: 1) ?? "",
+                monthlyMinor: snapshot.int64(at: 2), rolloverEnabled: snapshot.int(at: 3) != 0,
+                rolloverStartMonth: snapshot.string(at: 4),
+                goalMinor: snapshot.string(at: 5) == nil ? nil : snapshot.int64(at: 5),
+                goalMonth: snapshot.string(at: 6), goalStartMonth: snapshot.string(at: 7)
+            )
+        }
+        guard month >= monthBounds(containing: Date()).name else { return nil }
+        return try budgetConfiguration().categories.first { $0.categoryID == categoryID }
+    }
+
+    private func categorySpending(categoryID: Int64, from: Date, before: Date) throws -> Int64 {
+        let statement = try database.prepare("""
+            SELECT COALESCE(SUM(amount_minor), 0) FROM transactions
+            WHERE state = 'confirmed' AND kind = 'purchase' AND category_id = ?
+              AND purchased_at >= ? AND purchased_at < ?
+        """)
+        try statement.bind(categoryID, at: 1).bind(isoFormatter.string(from: from), at: 2)
+            .bind(isoFormatter.string(from: before), at: 3)
+        _ = try statement.step()
+        return statement.int64(at: 0)
+    }
+
+    private func scheduledBill(id: String) throws -> ScheduledBill {
+        let statement = try database.prepare("""
+            SELECT id, merchant_key, merchant_name, expected_amount_minor, frequency,
+                   next_due_date, is_enabled, note, created_at, updated_at
+            FROM scheduled_bills WHERE id = ?
+        """)
+        try statement.bind(id, at: 1)
+        guard try statement.step() else { throw LedgerError.notFound }
+        return try decodeScheduledBill(statement)
+    }
+
+    private func decodeScheduledBill(_ statement: SQLiteStatement) throws -> ScheduledBill {
+        guard let id = statement.string(at: 0), let key = statement.string(at: 1),
+              let name = statement.string(at: 2),
+              let frequencyText = statement.string(at: 4), let frequency = ScheduledBillFrequency(rawValue: frequencyText),
+              let nextDueDate = statement.string(at: 5), (try? Self.parseLedgerDate(nextDueDate)) != nil,
+              let createdText = statement.string(at: 8), let createdAt = isoFormatter.date(from: createdText),
+              let updatedText = statement.string(at: 9), let updatedAt = isoFormatter.date(from: updatedText)
+        else { throw LedgerError.database("固定账单包含无效字段") }
+        return .init(
+            id: id, merchantKey: key, merchantName: name, expectedAmountMinor: statement.int64(at: 3),
+            frequency: frequency, nextDueDate: nextDueDate, isEnabled: statement.int(at: 6) != 0,
+            note: statement.string(at: 7), createdAt: createdAt, updatedAt: updatedAt
+        )
+    }
+
+    private func scheduledBillOccurrences(in selectedMonth: Date) throws -> [ScheduledBillOccurrence] {
+        let bounds = monthBounds(containing: selectedMonth)
+        var result: [ScheduledBillOccurrence] = []
+        for bill in try scheduledBills() where bill.isEnabled {
+            var due = try Self.parseLedgerDate(bill.nextDueDate)
+            while due < bounds.start {
+                guard let next = calendar.date(byAdding: bill.frequency.calendarComponent, value: 1, to: due), next > due else { break }
+                due = next
+            }
+            while due < bounds.end {
+                result.append(.init(
+                    billID: bill.id, merchantName: bill.merchantName,
+                    expectedAmountMinor: bill.expectedAmountMinor,
+                    dueDate: Self.ledgerDateString(due), isPaid: try isScheduledOccurrencePaid(
+                        merchantKey: bill.merchantKey,
+                        expectedAmountMinor: bill.expectedAmountMinor,
+                        due: due,
+                        frequency: bill.frequency
+                    )
+                ))
+                guard let next = calendar.date(byAdding: bill.frequency.calendarComponent, value: 1, to: due), next > due else { break }
+                due = next
+            }
+        }
+        return result.sorted { $0.dueDate == $1.dueDate ? $0.merchantName < $1.merchantName : $0.dueDate < $1.dueDate }
+    }
+
+    private func isScheduledOccurrencePaid(
+        merchantKey: String,
+        expectedAmountMinor: Int64,
+        due: Date,
+        frequency: ScheduledBillFrequency
+    ) throws -> Bool {
+        let bounds: (Date, Date)
+        switch frequency {
+        case .weekly:
+            bounds = (calendar.date(byAdding: .day, value: -3, to: due) ?? due,
+                      calendar.date(byAdding: .day, value: 4, to: due) ?? due)
+        case .monthly, .yearly:
+            let month = monthBounds(containing: due)
+            bounds = (month.start, month.end)
+        }
+        let statement = try database.prepare("""
+            SELECT merchant_raw, amount_minor FROM transactions
+            WHERE state = 'confirmed' AND kind = 'purchase' AND purchased_at >= ? AND purchased_at < ?
+        """)
+        try statement.bind(isoFormatter.string(from: bounds.0), at: 1).bind(isoFormatter.string(from: bounds.1), at: 2)
+        let tolerance = max(Int64(100), expectedAmountMinor / 10)
+        while try statement.step() {
+            if let raw = statement.string(at: 0), Self.merchantKey(raw) == merchantKey,
+               abs(statement.int64(at: 1) - expectedAmountMinor) <= tolerance {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func detectedFrequency(dates: [Date]) -> ScheduledBillFrequency? {
+        guard dates.count == 3 else { return nil }
+        func closeAfter(_ component: Calendar.Component, toleranceDays: Int) -> Bool {
+            for index in 0..<2 {
+                guard let expected = calendar.date(byAdding: component, value: 1, to: dates[index]) else { return false }
+                let difference = abs(calendar.dateComponents([.day], from: expected, to: dates[index + 1]).day ?? Int.max)
+                if difference > toleranceDays { return false }
+            }
+            return true
+        }
+        if closeAfter(.weekOfYear, toleranceDays: 2) { return .weekly }
+        if closeAfter(.month, toleranceDays: 5) { return .monthly }
+        if closeAfter(.year, toleranceDays: 14) { return .yearly }
+        return nil
+    }
+
+    private static func cleanOptional(_ value: String?) -> String? {
+        let clean = value?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean?.isEmpty == false ? clean : nil
+    }
+
+    private static func suggestionID(for merchantKey: String) -> String {
+        sha256("scheduled:\(merchantKey)")
+    }
+
+    private static func ledgerDateString(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Australia/Sydney")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
+    private static func parseLedgerDate(_ value: String) throws -> Date {
+        guard value.count == 10 else { throw LedgerError.invalidInput("日期必须为 YYYY-MM-DD") }
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Australia/Sydney")
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.isLenient = false
+        guard let date = formatter.date(from: value), formatter.string(from: date) == value else {
+            throw LedgerError.invalidInput("日期必须为有效的 YYYY-MM-DD")
+        }
+        return date
+    }
+
+    private static func parseMonth(_ value: String) throws -> Date {
+        guard value.count == 7 else { throw LedgerError.invalidInput("月份必须为 YYYY-MM") }
+        return try parseLedgerDate(value + "-01")
+    }
+
     private func importedMessageBackups() throws -> [ImportedMessageBackup] {
         let statement = try database.prepare("""
             SELECT id, source_guid, source_rowid, sender, body_hash, dedupe_fingerprint,
@@ -885,6 +1502,48 @@ actor LedgerStore {
                 bodyHash: bodyHash, dedupeFingerprint: statement.string(at: 5), rawText: rawText,
                 receivedAt: receivedAt, parseStatus: parseStatus, errorText: statement.string(at: 9)
             ))
+        }
+        return result
+    }
+
+    private func budgetSnapshotBackups() throws -> [BudgetSnapshotBackup] {
+        let months = try database.prepare("SELECT month, monthly_total_minor, created_at FROM budget_month_snapshots ORDER BY month")
+        var result: [BudgetSnapshotBackup] = []
+        while try months.step() {
+            guard let month = months.string(at: 0), let createdText = months.string(at: 2),
+                  let createdAt = isoFormatter.date(from: createdText)
+            else { throw LedgerError.database("预算快照包含无效字段") }
+            let statement = try database.prepare("""
+                SELECT s.category_id, c.name, s.monthly_minor, s.rollover_enabled,
+                       s.rollover_start_month, s.goal_minor, s.goal_month, s.goal_start_month
+                FROM category_budget_snapshots s JOIN categories c ON c.id = s.category_id
+                WHERE s.month = ? ORDER BY c.name, s.category_id
+            """)
+            try statement.bind(month, at: 1)
+            var categories: [CategoryBudget] = []
+            while try statement.step() {
+                categories.append(.init(
+                    categoryID: statement.int64(at: 0), categoryName: statement.string(at: 1) ?? "",
+                    monthlyMinor: statement.int64(at: 2), rolloverEnabled: statement.int(at: 3) != 0,
+                    rolloverStartMonth: statement.string(at: 4),
+                    goalMinor: statement.string(at: 5) == nil ? nil : statement.int64(at: 5),
+                    goalMonth: statement.string(at: 6), goalStartMonth: statement.string(at: 7)
+                ))
+            }
+            result.append(.init(
+                month: month,
+                monthlyTotalMinor: months.string(at: 1) == nil ? nil : months.int64(at: 1),
+                categories: categories, createdAt: createdAt
+            ))
+        }
+        return result
+    }
+
+    private func dismissedScheduledBillMerchantKeys() throws -> [String] {
+        let statement = try database.prepare("SELECT merchant_key FROM dismissed_scheduled_bill_merchants ORDER BY merchant_key")
+        var result: [String] = []
+        while try statement.step() {
+            if let value = statement.string(at: 0) { result.append(value) }
         }
         return result
     }
@@ -915,8 +1574,14 @@ actor LedgerStore {
 
     private func validate(_ backup: LedgerBackup) throws {
         guard backup.format == LedgerBackup.formatIdentifier else { throw LedgerError.invalidInput("不是 EchoRecord 完整备份") }
-        guard backup.schemaVersion == LedgerBackup.currentSchemaVersion else {
+        guard (1...LedgerBackup.currentSchemaVersion).contains(backup.schemaVersion) else {
             throw LedgerError.unsupportedBackupVersion(backup.schemaVersion)
+        }
+        if backup.schemaVersion >= 2,
+           (backup.payload.budgetSnapshots == nil
+               || backup.payload.scheduledBills == nil
+               || backup.payload.dismissedScheduledBillMerchantKeys == nil) {
+            throw LedgerError.invalidInput("第 2 版备份缺少预算或固定账单数据")
         }
         guard backup.payload.metadata.lastScannedRowID >= 0 else { throw LedgerError.invalidInput("备份扫描游标无效") }
 
@@ -966,8 +1631,46 @@ actor LedgerStore {
         if let total = backup.payload.budgets.monthlyTotalMinor, total <= 0 { throw LedgerError.invalidInput("备份总预算无效") }
         let budgetIDs = backup.payload.budgets.categories.map(\.categoryID)
         guard Set(budgetIDs).count == budgetIDs.count,
-              backup.payload.budgets.categories.allSatisfy({ categories.contains($0.categoryID) && $0.monthlyLimitMinor > 0 })
+              backup.payload.budgets.categories.allSatisfy({
+                  categories.contains($0.categoryID) && $0.monthlyLimitMinor > 0
+                      && $0.goalMinor.map { $0 > 0 } != false
+                      && $0.goalMonth.map { (try? Self.parseMonth($0)) != nil } != false
+                      && $0.rolloverStartMonth.map { (try? Self.parseMonth($0)) != nil } != false
+                      && $0.goalStartMonth.map { (try? Self.parseMonth($0)) != nil } != false
+              })
         else { throw LedgerError.invalidInput("备份分类预算无效或重复") }
+
+
+        let snapshots = backup.payload.budgetSnapshots ?? []
+        let snapshotMonths = snapshots.map(\.month)
+        guard Set(snapshotMonths).count == snapshotMonths.count,
+              snapshots.allSatisfy({ snapshot in
+                  (try? Self.parseMonth(snapshot.month)) != nil
+                      && snapshot.monthlyTotalMinor.map { $0 > 0 } != false
+                      && Set(snapshot.categories.map(\.categoryID)).count == snapshot.categories.count
+                      && snapshot.categories.allSatisfy {
+                          categories.contains($0.categoryID) && $0.monthlyMinor > 0
+                              && $0.goalMinor.map { $0 > 0 } != false
+                              && $0.goalMonth.map { (try? Self.parseMonth($0)) != nil } != false
+                              && $0.rolloverStartMonth.map { (try? Self.parseMonth($0)) != nil } != false
+                              && $0.goalStartMonth.map { (try? Self.parseMonth($0)) != nil } != false
+                      }
+              })
+        else { throw LedgerError.invalidInput("备份预算快照无效或重复") }
+
+        let bills = backup.payload.scheduledBills ?? []
+        guard Set(bills.map(\.id)).count == bills.count,
+              Set(bills.map(\.merchantKey)).count == bills.count,
+              bills.allSatisfy({
+                  !$0.id.isEmpty && !$0.merchantKey.isEmpty
+                      && !$0.merchantName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                      && $0.expectedAmountMinor > 0 && (try? Self.parseLedgerDate($0.nextDueDate)) != nil
+              })
+        else { throw LedgerError.invalidInput("备份固定账单无效或重复") }
+        let dismissed = backup.payload.dismissedScheduledBillMerchantKeys ?? []
+        guard Set(dismissed).count == dismissed.count, dismissed.allSatisfy({ !$0.isEmpty }) else {
+            throw LedgerError.invalidInput("备份忽略记录无效或重复")
+        }
     }
 
     private func restoreCategories(_ values: [LedgerCategory]) throws {
@@ -1042,9 +1745,66 @@ actor LedgerStore {
             try statement.bind(monthlyTotal, at: 1).bind(now, at: 2)
             _ = try statement.step()
         }
-        let statement = try database.prepare("INSERT INTO category_budgets(category_id, monthly_limit_minor, updated_at) VALUES(?, ?, ?)")
+        let statement = try database.prepare("""
+            INSERT INTO category_budgets(
+                category_id, monthly_limit_minor, rollover_enabled, rollover_start_month,
+                goal_minor, goal_month, goal_start_month, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+        """)
         for item in value.categories {
-            try statement.bind(item.categoryID, at: 1).bind(item.monthlyLimitMinor, at: 2).bind(now, at: 3)
+            try statement.bind(item.categoryID, at: 1).bind(item.monthlyLimitMinor, at: 2)
+                .bind(item.rolloverEnabled ? 1 : 0, at: 3).bind(item.rolloverStartMonth, at: 4)
+                .bind(item.goalMinor, at: 5).bind(item.goalMonth, at: 6)
+                .bind(item.goalStartMonth, at: 7).bind(now, at: 8)
+            _ = try statement.step(); statement.reset()
+        }
+    }
+
+    private func restoreBudgetSnapshots(_ values: [BudgetSnapshotBackup]) throws {
+        let monthStatement = try database.prepare("INSERT INTO budget_month_snapshots(month, monthly_total_minor, created_at) VALUES(?, ?, ?)")
+        let categoryStatement = try database.prepare("""
+            INSERT INTO category_budget_snapshots(
+                month, category_id, monthly_minor, rollover_enabled, rollover_start_month,
+                goal_minor, goal_month, goal_start_month
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+        """)
+        for value in values {
+            try monthStatement.bind(value.month, at: 1).bind(value.monthlyTotalMinor, at: 2)
+                .bind(isoFormatter.string(from: value.createdAt), at: 3)
+            _ = try monthStatement.step(); monthStatement.reset()
+            for item in value.categories {
+                try categoryStatement.bind(value.month, at: 1).bind(item.categoryID, at: 2)
+                    .bind(item.monthlyMinor, at: 3).bind(item.rolloverEnabled ? 1 : 0, at: 4)
+                    .bind(item.rolloverStartMonth, at: 5).bind(item.goalMinor, at: 6)
+                    .bind(item.goalMonth, at: 7).bind(item.goalStartMonth, at: 8)
+                _ = try categoryStatement.step(); categoryStatement.reset()
+            }
+        }
+    }
+
+    private func restoreScheduledBills(_ values: [ScheduledBill]) throws {
+        let statement = try database.prepare("""
+            INSERT INTO scheduled_bills(
+                id, merchant_key, merchant_name, expected_amount_minor, frequency,
+                next_due_date, is_enabled, note, created_at, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """)
+        for value in values {
+            try statement.bind(value.id, at: 1).bind(value.merchantKey, at: 2)
+                .bind(value.merchantName, at: 3).bind(value.expectedAmountMinor, at: 4)
+                .bind(value.frequency.rawValue, at: 5).bind(value.nextDueDate, at: 6)
+                .bind(value.isEnabled ? 1 : 0, at: 7).bind(value.note, at: 8)
+                .bind(isoFormatter.string(from: value.createdAt), at: 9)
+                .bind(isoFormatter.string(from: value.updatedAt), at: 10)
+            _ = try statement.step(); statement.reset()
+        }
+    }
+
+    private func restoreDismissedScheduledBillMerchantKeys(_ values: [String]) throws {
+        let statement = try database.prepare("INSERT INTO dismissed_scheduled_bill_merchants(merchant_key, dismissed_at) VALUES(?, ?)")
+        let now = isoFormatter.string(from: Date())
+        for value in values {
+            try statement.bind(value, at: 1).bind(now, at: 2)
             _ = try statement.step(); statement.reset()
         }
     }
@@ -1112,4 +1872,14 @@ actor LedgerStore {
                t.currency, t.category_id, c.name, t.note, t.created_at, t.updated_at
         FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
     """
+}
+
+private extension ScheduledBillFrequency {
+    var calendarComponent: Calendar.Component {
+        switch self {
+        case .weekly: return .weekOfYear
+        case .monthly: return .month
+        case .yearly: return .year
+        }
+    }
 }

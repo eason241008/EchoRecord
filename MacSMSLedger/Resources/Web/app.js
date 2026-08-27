@@ -1,7 +1,8 @@
 const state = {
   categories: [], budgets: null,
   pending: [], pendingCursor: null,
-  transactions: [], transactionCursor: null
+  transactions: [], transactionCursor: null,
+  scheduledBills: [], billSuggestions: []
 };
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
@@ -33,6 +34,10 @@ function setDefaultDashboardMonth() {
   $('#dashboard-month-select').value = month;
 }
 const escapeHTML = (value = '') => String(value).replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
+const listItems = (payload) => Array.isArray(payload) ? payload : (payload?.items || []);
+const frequencyLabel = (frequency) => ({ weekly: '每周', monthly: '每月', yearly: '每年' }[frequency] || frequency || '—');
+const minorInput = (value) => value == null ? '' : (value / 100).toFixed(2);
+const parsedMinor = (value) => value.trim() ? Math.round(Number(value) * 100) : null;
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -71,14 +76,19 @@ function toast(message) {
 
 async function refreshAll() {
   try {
-    const [dashboard, categories, budgets] = await Promise.all([
-      api(dashboardPath()), api('/api/categories'), api('/api/budgets')
+    const [dashboard, categories, budgets, scheduledBills, suggestions] = await Promise.all([
+      api(dashboardPath()), api('/api/categories'), api('/api/budgets'),
+      api('/api/scheduled-bills'), api('/api/scheduled-bill-suggestions')
     ]);
     state.categories = categories;
     state.budgets = budgets;
+    state.scheduledBills = listItems(scheduledBills);
+    state.billSuggestions = listItems(suggestions);
     renderDashboard(dashboard);
     populateCategorySelect();
     renderBudgetForm();
+    renderScheduledBills();
+    renderBillSuggestions();
     await Promise.all([loadPending(true), loadTransactions(true)]);
   } catch (error) { toast(error.message); }
 }
@@ -115,26 +125,58 @@ function renderDashboard(data) {
     $('#budget-progress').classList.toggle('over', percentage > 100);
   }
 
+  const remainingBills = (data.scheduledOccurrences || data.remainingBills || []).filter(bill => !bill.isPaid);
+  const upcomingScheduledMinor = data.scheduledRemainingMinor ?? data.upcomingScheduledMinor ?? remainingBills.reduce((sum, bill) => sum + (bill.expectedAmountMinor ?? bill.amountMinor ?? 0), 0);
+  const transferNeededMinor = (data.byCategory || []).reduce((sum, item) => sum + Math.max(0, -(item.remainingMinor ?? 0)), 0);
+  const projectedRemainingMinor = data.projectedMonthEndRemainingMinor ?? data.projectedRemainingMinor ??
+    (data.totalBudgetMinor == null ? null : (data.remainingMinor ?? 0) - upcomingScheduledMinor);
+  const forecast = $('#forecast-summary');
+  forecast.classList.toggle('hidden', data.totalBudgetMinor == null && remainingBills.length === 0);
+  $('#remaining-bills-total').textContent = money(upcomingScheduledMinor);
+  $('#remaining-bills-count').textContent = `${remainingBills.length} 笔`;
+  $('#projected-balance').textContent = projectedRemainingMinor == null ? '未设置总预算' : money(projectedRemainingMinor);
+  $('#projected-balance').classList.toggle('danger', projectedRemainingMinor != null && projectedRemainingMinor < 0);
+  $('#transfer-needed').textContent = money(transferNeededMinor);
+  $('#transfer-needed').classList.toggle('danger', transferNeededMinor > 0);
+
   const root = $('#category-breakdown');
   if (!data.byCategory.length) {
     root.className = 'category-list empty-state';
     root.textContent = '暂无已确认支出';
   } else {
     root.className = 'category-list';
-    const max = Math.max(1, ...data.byCategory.map(x => x.budgetMinor || x.amountMinor));
+    const max = Math.max(1, ...data.byCategory.map(x => x.availableMinor || x.budgetMinor || x.amountMinor));
     root.innerHTML = data.byCategory.map(item => {
-      const denominator = item.budgetMinor || max;
+      const availableMinor = item.availableMinor ?? (item.budgetMinor == null ? null : item.budgetMinor + (item.rolloverMinor || 0));
+      const remainingMinor = item.remainingMinor ?? (availableMinor == null ? null : availableMinor - item.amountMinor);
+      const denominator = Math.max(1, availableMinor ?? item.budgetMinor ?? max);
       const percentage = item.amountMinor / denominator * 100;
       const detail = item.budgetMinor == null
         ? money(item.amountMinor)
-        : `${money(item.amountMinor)} / ${money(item.budgetMinor)} · 剩余 ${money(item.remainingMinor)}`;
+        : `${money(item.amountMinor)} / 可用 ${money(availableMinor)} · 剩余 ${money(remainingMinor)}`;
+      const carry = item.budgetMinor == null ? '' : `<div class="budget-detail">本月预算 ${money(item.budgetMinor)} · 上月结转 ${money(item.rolloverMinor || 0)}</div>`;
+      const goal = item.goal == null ? '' : `<div class="goal-detail">预算目标 ${money(item.goal.targetMinor)}${item.goal.targetMonth ? `（${escapeHTML(item.goal.targetMonth)} 前）` : ''} · 已规划 ${money(item.goal.plannedMinor)} · 尚需 ${money(item.goal.remainingMinor)}${item.goal.suggestedMonthlyMinor == null ? '' : ` · 建议每月 ${money(item.goal.suggestedMonthlyMinor)}`}</div>`;
+      const overspendMinor = Math.max(0, -(remainingMinor ?? 0));
+      const transfer = overspendMinor > 0 ? `<div class="overspend-detail">需调拨 ${money(overspendMinor)}</div>` : '';
       const merchants = (item.merchants || []).map(merchant => `
         <div class="merchant-total"><span>${escapeHTML(merchant.merchant)} <small>${merchant.transactionCount} 笔</small></span><strong>${money(merchant.amountMinor)}</strong></div>`
       ).join('');
       return `<div class="category-row"><strong>${escapeHTML(item.category)}</strong><span>${detail}</span>
         <div class="progress-track"><div class="progress-fill ${percentage > 100 ? 'over' : ''}" style="width:${Math.min(100, Math.max(3, percentage))}%"></div></div>
+        ${carry}${goal}${transfer}
         ${merchants ? `<div class="merchant-breakdown">${merchants}</div>` : ''}</div>`;
     }).join('');
+  }
+
+  const billsRoot = $('#dashboard-scheduled-bills');
+  if (!remainingBills.length) {
+    billsRoot.className = 'compact-list empty-state';
+    billsRoot.textContent = '本月没有待支付固定账单';
+  } else {
+    billsRoot.className = 'compact-list';
+    billsRoot.innerHTML = remainingBills.map(bill => `<div class="compact-card compact-card-heading">
+      <div><h4>${escapeHTML(bill.merchantName || bill.merchant)}</h4><div class="compact-meta">预计 ${escapeHTML(bill.dueDate || bill.nextDueDate || '')}</div></div>
+      <strong>${money(bill.expectedAmountMinor ?? bill.amountMinor)}</strong></div>`).join('');
   }
 
   const trend = data.trend || [];
@@ -211,24 +253,42 @@ function populateCategorySelect() { $('#category').innerHTML = categoryOptions($
 
 function renderBudgetForm() {
   $('#monthly-budget').value = state.budgets?.monthlyTotalMinor == null ? '' : (state.budgets.monthlyTotalMinor / 100).toFixed(2);
-  const limits = new Map((state.budgets?.categories || []).map(x => [String(x.categoryID), x.monthlyLimitMinor]));
+  const budgets = new Map((state.budgets?.categories || []).map(x => [String(x.categoryID), x]));
   $('#category-budget-fields').innerHTML = state.categories.map(category => `
-    <label>分类：${escapeHTML(category.name)}
+    <div class="category-budget-row" data-category-id="${category.id}">
+      <label><span class="category-name">${escapeHTML(category.name)}</span>
       <input class="category-budget" data-category-id="${category.id}" type="number" min="0.01" step="0.01" inputmode="decimal"
-        value="${limits.has(String(category.id)) ? (limits.get(String(category.id)) / 100).toFixed(2) : ''}" placeholder="不设置">
-    </label>`).join('');
+        value="${minorInput(budgets.get(String(category.id))?.monthlyMinor ?? budgets.get(String(category.id))?.monthlyLimitMinor)}" placeholder="每月 AUD">
+      </label>
+      <label class="rollover-control" title="将本月剩余或超支结转到下月"><input class="category-rollover" type="checkbox" ${budgets.get(String(category.id))?.rolloverEnabled ? 'checked' : ''}> 结转</label>
+      <div class="goal-fields">
+        <label><span class="sr-only">${escapeHTML(category.name)}目标金额</span><input class="category-goal" type="number" min="0.01" step="0.01" inputmode="decimal" value="${minorInput(budgets.get(String(category.id))?.goalMinor)}" placeholder="目标 AUD"></label>
+        <label><span class="sr-only">${escapeHTML(category.name)}目标截止月</span><input class="category-goal-month" type="month" value="${escapeHTML(budgets.get(String(category.id))?.goalMonth || '')}" aria-label="${escapeHTML(category.name)}目标截止月"></label>
+      </div>
+    </div>`).join('');
 }
 
 async function saveBudgets(event) {
   event.preventDefault();
   const totalValue = $('#monthly-budget').value.trim();
-  const monthlyTotalMinor = totalValue ? Math.round(Number(totalValue) * 100) : null;
-  const categories = $$('.category-budget').filter(input => input.value.trim()).map(input => ({
-    categoryID: Number(input.dataset.categoryId), monthlyLimitMinor: Math.round(Number(input.value) * 100)
-  }));
+  const monthlyTotalMinor = parsedMinor(totalValue);
+  const categories = $$('.category-budget-row').map(row => ({
+    categoryID: Number(row.dataset.categoryId),
+    monthlyMinor: parsedMinor(row.querySelector('.category-budget').value),
+    rolloverEnabled: row.querySelector('.category-rollover').checked,
+    goalMinor: parsedMinor(row.querySelector('.category-goal').value),
+    goalMonth: row.querySelector('.category-goal-month').value || null
+  })).filter(item => item.monthlyMinor != null || item.rolloverEnabled || item.goalMinor != null || item.goalMonth != null);
   if ((monthlyTotalMinor != null && (!Number.isSafeInteger(monthlyTotalMinor) || monthlyTotalMinor <= 0)) ||
-      categories.some(x => !Number.isSafeInteger(x.monthlyLimitMinor) || x.monthlyLimitMinor <= 0)) {
+      categories.some(x => (x.monthlyMinor != null && (!Number.isSafeInteger(x.monthlyMinor) || x.monthlyMinor <= 0)) ||
+        (x.goalMinor != null && (!Number.isSafeInteger(x.goalMinor) || x.goalMinor <= 0)))) {
     $('#budget-error').textContent = '预算必须是大于零的有效金额'; return;
+  }
+  if (categories.some(x => x.monthlyMinor == null)) {
+    $('#budget-error').textContent = '开启结转或目标前，请先填写该分类的每月预算'; return;
+  }
+  if (categories.some(x => x.goalMonth != null && x.goalMinor == null)) {
+    $('#budget-error').textContent = '设置目标截止月时也需要填写目标金额'; return;
   }
   try {
     state.budgets = await api('/api/budgets', { method: 'PUT', body: JSON.stringify({ monthlyTotalMinor, categories }) });
@@ -236,6 +296,104 @@ async function saveBudgets(event) {
     toast('预算已保存');
     await refreshAll();
   } catch (error) { $('#budget-error').textContent = error.message; }
+}
+
+function scheduledBillPayload(root) {
+  const expectedAmountMinor = parsedMinor(root.querySelector('.bill-amount').value);
+  return {
+    merchantName: root.querySelector('.bill-merchant').value.trim(),
+    expectedAmountMinor,
+    frequency: root.querySelector('.bill-frequency').value,
+    nextDueDate: root.querySelector('.bill-next-date').value,
+    isEnabled: root.querySelector('.bill-active')?.checked ?? true,
+    note: root.querySelector('.bill-note')?.value.trim() || null
+  };
+}
+
+function isValidScheduledBill(payload) {
+  return payload.merchantName && Number.isSafeInteger(payload.expectedAmountMinor) && payload.expectedAmountMinor > 0 &&
+    ['weekly', 'monthly', 'yearly'].includes(payload.frequency) && /^\d{4}-\d{2}-\d{2}$/.test(payload.nextDueDate);
+}
+
+function renderScheduledBills() {
+  const root = $('#scheduled-bill-list');
+  if (!state.scheduledBills.length) {
+    root.innerHTML = '<div class="empty-state">尚未添加固定账单</div>'; return;
+  }
+  root.innerHTML = state.scheduledBills.map(bill => `<article class="compact-card scheduled-bill-card" data-id="${escapeHTML(bill.id)}">
+    <div class="compact-card-heading"><div><h4>${escapeHTML(bill.merchantName)}</h4>
+      <div class="compact-meta">${frequencyLabel(bill.frequency)} · 下次 ${escapeHTML(bill.nextDueDate)}${bill.note ? ` · ${escapeHTML(bill.note)}` : ''}</div></div>
+      <div><strong>${money(bill.expectedAmountMinor)}</strong><br><span class="status-pill ${bill.isEnabled ? '' : 'paused'}">${bill.isEnabled ? '预测中' : '已暂停'}</span></div></div>
+    <div class="compact-actions"><button class="ghost edit-bill-button" type="button">编辑</button><button class="ghost danger delete-bill-button" type="button">删除</button></div>
+  </article>`).join('');
+}
+
+function renderBillSuggestions() {
+  const root = $('#bill-suggestion-list');
+  if (!state.billSuggestions.length) {
+    root.innerHTML = '<div class="empty-state">暂未发现新的重复账单</div>'; return;
+  }
+  root.innerHTML = state.billSuggestions.map(item => `<article class="compact-card bill-suggestion-card" data-id="${escapeHTML(item.id)}">
+    <div class="compact-meta">依据最近 ${item.sampleCount} 笔已确认消费，金额为最近三次中位数</div>
+    <div class="suggestion-editor">
+      <label>商户<input class="bill-merchant" value="${escapeHTML(item.merchantName)}" maxlength="120"></label>
+      <label>金额 AUD<input class="bill-amount" type="number" min="0.01" step="0.01" value="${minorInput(item.expectedAmountMinor)}"></label>
+      <label>周期<select class="bill-frequency"><option value="weekly" ${item.frequency === 'weekly' ? 'selected' : ''}>每周</option><option value="monthly" ${item.frequency === 'monthly' ? 'selected' : ''}>每月</option><option value="yearly" ${item.frequency === 'yearly' ? 'selected' : ''}>每年</option></select></label>
+      <label>下次日期<input class="bill-next-date" type="date" value="${escapeHTML(item.nextDueDate)}"></label>
+    </div>
+    <div class="compact-actions"><button class="ghost danger dismiss-suggestion-button" type="button">永久忽略</button><button class="primary confirm-suggestion-button" type="button" style="margin-top:0;width:auto">确认并创建</button></div>
+  </article>`).join('');
+}
+
+function openScheduledBillDialog(bill = null) {
+  $('#scheduled-bill-id').value = bill?.id || '';
+  $('#scheduled-bill-dialog-title').textContent = bill ? '编辑固定账单' : '添加固定账单';
+  $('#scheduled-bill-merchant').value = bill?.merchantName || '';
+  $('#scheduled-bill-amount').value = minorInput(bill?.expectedAmountMinor);
+  $('#scheduled-bill-frequency').value = bill?.frequency || 'monthly';
+  $('#scheduled-bill-next-date').value = bill?.nextDueDate || inputDate();
+  $('#scheduled-bill-active').checked = bill?.isEnabled ?? true;
+  $('#scheduled-bill-note').value = bill?.note || '';
+  $('#scheduled-bill-error').textContent = '';
+  $('#scheduled-bill-dialog').showModal();
+}
+
+async function saveScheduledBill(event) {
+  event.preventDefault();
+  const id = $('#scheduled-bill-id').value;
+  const payload = scheduledBillPayload($('#scheduled-bill-form'));
+  if (!isValidScheduledBill(payload)) {
+    $('#scheduled-bill-error').textContent = '请填写有效商户、金额、周期和下次日期'; return;
+  }
+  try {
+    await api(id ? `/api/scheduled-bills/${encodeURIComponent(id)}` : '/api/scheduled-bills', {
+      method: id ? 'PUT' : 'POST', body: JSON.stringify(payload)
+    });
+    $('#scheduled-bill-dialog').close(); toast(id ? '固定账单已更新' : '固定账单已添加'); await refreshAll();
+  } catch (error) { $('#scheduled-bill-error').textContent = error.message; }
+}
+
+async function deleteScheduledBill(id) {
+  if (!confirm('删除这个固定账单？已有交易不会受到影响。')) return;
+  try { await api(`/api/scheduled-bills/${encodeURIComponent(id)}`, { method: 'DELETE' }); toast('固定账单已删除'); await refreshAll(); }
+  catch (error) { toast(error.message); }
+}
+
+async function confirmBillSuggestion(card) {
+  const payload = scheduledBillPayload(card);
+  if (!isValidScheduledBill(payload)) { toast('请填写有效商户、金额、周期和下次日期'); return; }
+  try {
+    await api(`/api/scheduled-bill-suggestions/${encodeURIComponent(card.dataset.id)}/confirm`, { method: 'POST', body: JSON.stringify(payload) });
+    toast('已确认并创建固定账单'); await refreshAll();
+  } catch (error) { toast(error.message); }
+}
+
+async function dismissBillSuggestion(card) {
+  if (!confirm('永久忽略这个商户的重复账单建议？以后不会再次提示。')) return;
+  try {
+    await api(`/api/scheduled-bill-suggestions/${encodeURIComponent(card.dataset.id)}/dismiss`, { method: 'POST' });
+    toast('已永久忽略该建议'); await refreshAll();
+  } catch (error) { toast(error.message); }
 }
 
 async function confirmPending(card) {
@@ -322,6 +480,9 @@ function bindEvents() {
   $('#dialog-close').addEventListener('click', () => $('#transaction-dialog').close());
   $('#transaction-form').addEventListener('submit', saveTransaction);
   $('#budget-form').addEventListener('submit', saveBudgets);
+  $('#add-bill-button').addEventListener('click', () => openScheduledBillDialog());
+  $('#scheduled-bill-dialog-close').addEventListener('click', () => $('#scheduled-bill-dialog').close());
+  $('#scheduled-bill-form').addEventListener('submit', saveScheduledBill);
   $('#pending-more').addEventListener('click', () => loadPending(false).catch(error => toast(error.message)));
   $('#transaction-more').addEventListener('click', () => loadTransactions(false).catch(error => toast(error.message)));
   $('#transaction-filters').addEventListener('submit', event => { event.preventDefault(); loadTransactions(true).catch(error => toast(error.message)); });
@@ -332,6 +493,18 @@ function bindEvents() {
     button.classList.add('active'); $(`#${button.dataset.tab}`).classList.add('active');
   }));
   document.addEventListener('click', event => {
+    const billCard = event.target.closest('.scheduled-bill-card');
+    if (billCard) {
+      if (event.target.closest('.edit-bill-button')) openScheduledBillDialog(state.scheduledBills.find(x => String(x.id) === billCard.dataset.id));
+      if (event.target.closest('.delete-bill-button')) deleteScheduledBill(billCard.dataset.id);
+      return;
+    }
+    const suggestionCard = event.target.closest('.bill-suggestion-card');
+    if (suggestionCard) {
+      if (event.target.closest('.confirm-suggestion-button')) confirmBillSuggestion(suggestionCard);
+      if (event.target.closest('.dismiss-suggestion-button')) dismissBillSuggestion(suggestionCard);
+      return;
+    }
     const card = event.target.closest('.transaction-card');
     if (!card) return;
     if (event.target.closest('.confirm-button')) confirmPending(card);

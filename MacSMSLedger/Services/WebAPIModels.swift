@@ -47,3 +47,12 @@ struct BudgetUpdateRequest: Codable, Sendable {
     let monthlyTotalMinor: Int64?
     let categories: [CategoryBudgetInput]
 }
+
+struct ScheduledBillRequest: Codable, Sendable {
+    let merchantName: String
+    let expectedAmountMinor: Int64
+    let nextDueDate: String
+    let frequency: ScheduledBillFrequency
+    let isEnabled: Bool
+    let note: String?
+}

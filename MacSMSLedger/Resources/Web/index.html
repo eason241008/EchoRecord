@@ -55,6 +55,12 @@
           <div class="budget-heading"><span>每月总预算</span><strong id="budget-summary"></strong></div>
           <div class="progress-track large"><div id="budget-progress" class="progress-fill"></div></div>
         </div>
+        <p class="budget-disclaimer">预算计划用于安排支出，不代表银行账户中的真实余额。</p>
+        <div id="forecast-summary" class="summary-grid hidden">
+          <div class="summary-card"><span>本月剩余固定账单</span><strong id="remaining-bills-total">A$0.00</strong><small id="remaining-bills-count">0 笔</small></div>
+          <div class="summary-card"><span>预计月底可用</span><strong id="projected-balance">A$0.00</strong><small>已扣除未支付固定账单</small></div>
+          <div class="summary-card"><span>需要调拨</span><strong id="transfer-needed">A$0.00</strong><small>当前超支分类合计</small></div>
+        </div>
         <div class="section-heading">
           <div><p class="eyebrow">BREAKDOWN</p><h2>分类支出</h2></div>
           <div class="dashboard-controls">
@@ -64,6 +70,10 @@
           </div>
         </div>
         <div id="category-breakdown" class="category-list empty-state">暂无已确认支出</div>
+        <div class="section-heading">
+          <div><p class="eyebrow">UPCOMING</p><h2>本月固定账单</h2></div>
+        </div>
+        <div id="dashboard-scheduled-bills" class="compact-list empty-state">本月没有待支付固定账单</div>
         <div class="section-heading">
           <div><p class="eyebrow">SIX MONTHS</p><h2>支出趋势</h2></div>
         </div>
@@ -100,14 +110,25 @@
         </div>
         <div class="settings-card">
           <h3>每月重复预算</h3>
-          <p class="muted">预算会用于当前月和趋势参考线，不会改写过去的支出。</p>
+          <p class="muted">预算模板只用于未来月份；每个月会保存独立快照，修改模板不会改写历史。结转从开启月份开始计算。</p>
+          <p class="muted budget-disclaimer">预算目标与可用额度都是计划数字，不是银行账户余额。</p>
           <form id="budget-form">
             <label for="monthly-budget">总预算（AUD，留空即关闭）</label>
             <input id="monthly-budget" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="例如 2500.00">
+            <div class="budget-field-head" aria-hidden="true"><span>分类 / 每月金额</span><span>结转</span><span>目标金额 / 截止月</span></div>
             <div id="category-budget-fields" class="budget-fields"></div>
             <p id="budget-error" class="error" role="alert"></p>
             <button type="submit" class="primary compact">保存预算</button>
           </form>
+        </div>
+        <div class="settings-card">
+          <div class="settings-heading"><div><h3>固定账单与订阅</h3><p class="muted">只记录你确认的账单；系统不会自动创建或扣款。</p></div><button id="add-bill-button" class="primary compact" type="button">+ 添加</button></div>
+          <div id="scheduled-bill-list" class="compact-list"></div>
+        </div>
+        <div class="settings-card">
+          <h3>可能的重复账单</h3>
+          <p class="muted">根据至少三笔已确认消费推测。请先检查商户、金额、周期和下次日期，再确认。</p>
+          <div id="bill-suggestion-list" class="compact-list"></div>
         </div>
         <div class="settings-card">
           <h3>导出账本</h3>
@@ -155,6 +176,29 @@
       <textarea id="note" rows="3" maxlength="300"></textarea>
       <p id="form-error" class="error" role="alert"></p>
       <button type="submit" class="primary">保存交易</button>
+    </form>
+  </dialog>
+
+  <dialog id="scheduled-bill-dialog">
+    <form id="scheduled-bill-form" method="dialog">
+      <div class="dialog-heading">
+        <div><p class="eyebrow">SCHEDULE</p><h2 id="scheduled-bill-dialog-title">添加固定账单</h2></div>
+        <button id="scheduled-bill-dialog-close" type="button" class="icon-button" aria-label="关闭">×</button>
+      </div>
+      <input id="scheduled-bill-id" type="hidden">
+      <label for="scheduled-bill-merchant">商户</label>
+      <input id="scheduled-bill-merchant" class="bill-merchant" required maxlength="120">
+      <label for="scheduled-bill-amount">预计金额（AUD）</label>
+      <input id="scheduled-bill-amount" class="bill-amount" type="number" min="0.01" step="0.01" inputmode="decimal" required>
+      <label for="scheduled-bill-frequency">周期</label>
+      <select id="scheduled-bill-frequency" class="bill-frequency" required><option value="weekly">每周</option><option value="monthly">每月</option><option value="yearly">每年</option></select>
+      <label for="scheduled-bill-next-date">下次日期</label>
+      <input id="scheduled-bill-next-date" class="bill-next-date" type="date" required>
+      <label class="checkbox-row"><input id="scheduled-bill-active" class="bill-active" type="checkbox" checked> 启用账单预测</label>
+      <label for="scheduled-bill-note">备注</label>
+      <textarea id="scheduled-bill-note" class="bill-note" rows="3" maxlength="300"></textarea>
+      <p id="scheduled-bill-error" class="error" role="alert"></p>
+      <button type="submit" class="primary">保存固定账单</button>
     </form>
   </dialog>
 
