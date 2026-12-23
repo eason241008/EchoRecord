@@ -8,7 +8,7 @@ struct MacSMSLedgerApp: App {
         MenuBarExtra {
             MenuBarView(model: model)
         } label: {
-            Label("短信账本", systemImage: model.pendingCount > 0 ? "creditcard.fill" : "creditcard")
+            Label("EchoRecord", systemImage: model.pendingCount > 0 ? "creditcard.fill" : "creditcard")
         }
         .menuBarExtraStyle(.window)
     }

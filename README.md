@@ -210,7 +210,7 @@ make build
 make release
 ```
 
-Release App 位于 `build/DerivedData/Build/Products/Release/MacSMSLedger.app`。`make release` 会使用固定 Bundle ID 完成本机 ad-hoc 签名和严格签名校验，可复制到 `/Applications` 进行本机验收。重新构建并替换 App 后，macOS 可能要求重新确认完全磁盘访问。对外分发仍应使用 Developer ID 签名和公证。
+Release App 位于 `build/DerivedData/Build/Products/Release/EchoRecord.app`。`make release` 会使用固定 Bundle ID 完成本机 ad-hoc 签名和严格签名校验，可复制到 `/Applications` 进行本机验收。重新构建并替换 App 后，macOS 可能要求重新确认完全磁盘访问。对外分发仍应使用 Developer ID 签名和公证。
 
 在 Xcode 的 Signing & Capabilities 中选择自己的 Personal Team，或者选择 **Sign to Run Locally**，然后执行 Build & Run。
 
@@ -219,7 +219,7 @@ Release App 位于 `build/DerivedData/Build/Products/Release/MacSMSLedger.app`�
 1. 在 Xcode 的 Products 分组中右键生成的 App，选择 **Show in Finder**。
 2. 将 App 复制到 `/Applications`，从该位置重新打开。
 3. 打开“系统设置 → 隐私与安全性 → 完全磁盘访问”。
-4. 为 `/Applications` 中的“短信账本”开启权限并重启 App。
+4. 为 `/Applications` 中的“EchoRecord”开启权限并重启 App。
 5. 在 iPhone 中打开“设置 → 信息 → 短信转发”，允许这台 Mac 接收短信。
 6. 在 Mac Messages 中确认已经使用同一 Apple Account 登录。
 7. 需要手机访问时，让 Mac 连接 iPhone 个人热点，等待自动检测。必要时从“设置与更多”选择“刷新地址”。

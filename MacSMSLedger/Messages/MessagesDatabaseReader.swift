@@ -10,7 +10,7 @@ enum MessagesReaderError: LocalizedError {
         case .databaseMissing:
             return "未找到 Messages 数据库。请先在 Mac 的“信息”中登录并启用短信转发。"
         case .permissionDenied:
-            return "无法读取 Messages 数据库。请在“系统设置 → 隐私与安全性 → 完全磁盘访问”中允许短信账本。"
+            return "无法读取 Messages 数据库。请在“系统设置 → 隐私与安全性 → 完全磁盘访问”中允许 EchoRecord。"
         case .queryFailed(let message):
             return "读取 Messages 数据库失败：\(message)"
         }

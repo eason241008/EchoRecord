@@ -60,7 +60,7 @@ final class AppModel: ObservableObject {
                 webServer: WebServerController(store: store, authentication: authentication)
             )
         } catch {
-            fatalError("无法初始化短信账本：\(error.localizedDescription)")
+            fatalError("无法初始化 EchoRecord：\(error.localizedDescription)")
         }
         launchAtLogin = SMAppService.mainApp.status == .enabled
         lifecycleTask = Task { [weak self] in

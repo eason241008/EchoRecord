@@ -11,6 +11,7 @@ packages:
 targets:
   MacSMSLedger:
     type: application
+    productName: EchoRecord
     platform: macOS
     sources:
       - path: MacSMSLedger
@@ -30,7 +31,7 @@ targets:
       path: Config/Info.plist
       properties:
         CFBundleDevelopmentRegion: zh_CN
-        CFBundleDisplayName: 短信账本
+        CFBundleDisplayName: EchoRecord
         CFBundleExecutable: $(EXECUTABLE_NAME)
         CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
         CFBundleInfoDictionaryVersion: "6.0"
@@ -40,12 +41,13 @@ targets:
         CFBundleVersion: "1"
         LSMinimumSystemVersion: "14.0"
         LSUIElement: true
-        NSAppDataUsageDescription: 短信账本需要只读访问“信息”数据库，以识别中国银行信用卡消费短信。应用不会修改或删除任何短信。
-        NSLocalNetworkUsageDescription: 短信账本需要在你的个人热点局域网中提供账本网页，仅供已配对的 iPhone 访问。
+        NSAppDataUsageDescription: EchoRecord 需要只读访问“信息”数据库，以识别中国银行信用卡消费短信。应用不会修改或删除任何短信。
+        NSLocalNetworkUsageDescription: EchoRecord 需要在你的个人热点局域网中提供账本网页，仅供已配对的 iPhone 访问。
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.local.MacSMSLedger
-        PRODUCT_NAME: MacSMSLedger
+        PRODUCT_NAME: EchoRecord
+        PRODUCT_MODULE_NAME: MacSMSLedger
         MACOSX_DEPLOYMENT_TARGET: "14.0"
         SWIFT_VERSION: "5.0"
         ENABLE_APP_SANDBOX: NO

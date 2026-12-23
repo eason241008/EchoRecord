@@ -8,7 +8,7 @@ struct MenuBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("短信账本").font(.headline)
+                Text("EchoRecord").font(.headline)
                 Spacer()
                 if model.pendingCount > 0 {
                     Text("\(model.pendingCount) 待确认")

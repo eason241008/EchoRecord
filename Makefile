@@ -4,7 +4,7 @@ PROJECT := MacSMSLedger.xcodeproj
 SCHEME := MacSMSLedger
 DESTINATION := platform=macOS
 DERIVED_DATA := build/DerivedData
-RELEASE_APP := $(DERIVED_DATA)/Build/Products/Release/MacSMSLedger.app
+RELEASE_APP := $(DERIVED_DATA)/Build/Products/Release/EchoRecord.app
 BUNDLE_ID := com.local.MacSMSLedger
 
 project:

@@ -2,6 +2,14 @@ import Foundation
 import XCTest
 
 final class WebResourceTests: XCTestCase {
+    func testEchoRecordKeepsExistingAppIdentity() throws {
+        let bundle = Bundle.main
+        XCTAssertEqual(bundle.bundleURL.lastPathComponent, "EchoRecord.app")
+        XCTAssertEqual(bundle.executableURL?.lastPathComponent, "EchoRecord")
+        XCTAssertEqual(bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String, "EchoRecord")
+        XCTAssertEqual(bundle.bundleIdentifier, "com.local.MacSMSLedger")
+    }
+
     func testWebResourcesAreBundled() {
         let resources = [
             (name: "index", extension: "html"),
