@@ -3,22 +3,6 @@ import Combine
 import Foundation
 import ServiceManagement
 
-enum AppWebServiceStatus: Equatable {
-    case stopped
-    case starting
-    case running
-    case failed(String)
-
-    var displayText: String {
-        switch self {
-        case .stopped: return "网页服务：已停止"
-        case .starting: return "网页服务：正在启动…"
-        case .running: return "网页服务：运行中"
-        case .failed: return "网页服务：启动失败"
-        }
-    }
-}
-
 @MainActor
 final class AppModel: ObservableObject {
     private struct Dependencies {
@@ -29,7 +13,8 @@ final class AppModel: ObservableObject {
     }
 
     @Published var statusText = "正在启动…"
-    @Published var errorText: String?
+    @Published private(set) var scanError: Error?
+    @Published private(set) var actionErrorText: String?
     @Published var lastScanAt: Date?
     @Published var pendingCount = 0
     @Published var upcomingBillCount = 0
@@ -40,7 +25,7 @@ final class AppModel: ObservableObject {
     @Published var pairingURL: URL?
     @Published var pin = "------"
     @Published var launchAtLogin = false
-    @Published private(set) var webServiceStatus: AppWebServiceStatus = .stopped
+    @Published private(set) var webServiceStatus: WebServerState = .stopped
 
     private let dependencies: Dependencies?
     private var store: LedgerStore { dependencies!.store }
@@ -50,9 +35,6 @@ final class AppModel: ObservableObject {
     private var lifecycleTask: Task<Void, Never>?
     private var activeScanTask: Task<Void, Never>?
     private var scanGeneration = 0
-    private var scanErrorText: String?
-    private var webServerErrorText: String?
-    private var actionErrorText: String?
 
     init() {
         // Hosted unit tests launch the app executable. Keep that host inert so
@@ -109,7 +91,8 @@ final class AppModel: ObservableObject {
     }
 
     func regeneratePairingLink() {
-        guard dependencies != nil, webServiceStatus == .running else { return }
+        guard dependencies != nil, serverURL != nil, !networkBinding.isLocalOnly else { return }
+        pairingURL = nil
         Task {
             _ = await authentication.resetPairingToken()
             await updatePairingURL()
@@ -122,11 +105,9 @@ final class AppModel: ObservableObject {
             do {
                 pin = try await authentication.resetPIN()
                 actionErrorText = nil
-                refreshErrorText()
                 statusText = "PIN 已重置，所有网页会话已退出"
             } catch {
                 actionErrorText = error.localizedDescription
-                refreshErrorText()
             }
         }
     }
@@ -137,11 +118,9 @@ final class AppModel: ObservableObject {
             else { try SMAppService.mainApp.unregister() }
             launchAtLogin = enabled
             actionErrorText = nil
-            refreshErrorText()
         } catch {
             launchAtLogin = SMAppService.mainApp.status == .enabled
             actionErrorText = "设置登录项失败。请先把 App 移到“应用程序”文件夹：\(error.localizedDescription)"
-            refreshErrorText()
         }
     }
 
@@ -169,7 +148,6 @@ final class AppModel: ObservableObject {
         do { pin = try await authentication.currentPIN() }
         catch {
             actionErrorText = error.localizedDescription
-            refreshErrorText()
         }
         await updateWebServer(force: true)
         await refreshPendingCount()
@@ -219,8 +197,7 @@ final class AppModel: ObservableObject {
             try Task.checkCancellation()
             guard generation == scanGeneration, !isPaused else { return }
             lastScanAt = Date()
-            scanErrorText = nil
-            refreshErrorText()
+            scanError = nil
             if outcome.recognized > 0 {
                 statusText = "新增 \(outcome.recognized) 笔待确认交易"
             } else if outcome.scanned > 0 {
@@ -235,8 +212,7 @@ final class AppModel: ObservableObject {
         } catch {
             guard generation == scanGeneration, !isPaused else { return }
             statusText = "扫描暂不可用"
-            scanErrorText = error.localizedDescription
-            refreshErrorText()
+            scanError = error
             await refreshPendingCount()
         }
     }
@@ -244,8 +220,7 @@ final class AppModel: ObservableObject {
     private func refreshPendingCount() async {
         do { pendingCount = try await store.pendingCount() }
         catch {
-            scanErrorText = error.localizedDescription
-            refreshErrorText()
+            scanError = error
         }
     }
 
@@ -257,7 +232,6 @@ final class AppModel: ObservableObject {
             upcomingBillMinor = summary.scheduledRemainingMinor
         } catch {
             actionErrorText = error.localizedDescription
-            refreshErrorText()
         }
     }
 
@@ -278,59 +252,36 @@ final class AppModel: ObservableObject {
         }
 
         networkBinding = newBinding
-        webServiceStatus = .starting
+        webServiceStatus = .starting(host: newBinding.address, port: 8787)
         serverURL = nil
         pairingURL = nil
-        webServerErrorText = nil
-        refreshErrorText()
 
         let state = await webServer.start(host: newBinding.address, port: 8787)
         await consumeWebServerState(state, binding: newBinding)
     }
 
-    private func consumeWebServerState(
-        _ state: WebServerState,
-        binding: NetworkBinding
-    ) async {
-        switch state {
-        case .running(_, let port):
-            webServiceStatus = .running
-            webServerErrorText = nil
-            let advertisedHost = NetworkAddress.advertisedHost(for: binding)
-            serverURL = URL(string: "http://\(advertisedHost):\(port)")
-            refreshErrorText()
-            await updatePairingURL()
-        case .failed(let message):
-            webServiceStatus = .failed(message)
+    private func consumeWebServerState(_ state: WebServerState, binding: NetworkBinding) async {
+        guard binding == networkBinding else { return }
+        webServiceStatus = state
+        guard case .running(_, let port) = state else {
             serverURL = nil
             pairingURL = nil
-            webServerErrorText = "\(message)。请点击“刷新地址”重试。"
-            refreshErrorText()
-        case .starting:
-            webServiceStatus = .starting
-            serverURL = nil
-            pairingURL = nil
-        case .stopped:
-            webServiceStatus = .stopped
-            serverURL = nil
-            pairingURL = nil
-            webServerErrorText = nil
-            refreshErrorText()
+            return
         }
+        let advertisedHost = NetworkAddress.advertisedHost(for: binding)
+        serverURL = URL(string: "http://\(advertisedHost):\(port)")
+        await updatePairingURL()
     }
 
     private func updatePairingURL() async {
-        guard webServiceStatus == .running, let serverURL else {
+        guard !networkBinding.isLocalOnly, let serverURL else {
             pairingURL = nil
             return
         }
         let token = await authentication.currentPairingToken()
+        guard self.serverURL == serverURL else { return }
         var components = URLComponents(url: serverURL.appendingPathComponent("pair"), resolvingAgainstBaseURL: false)
         components?.queryItems = [URLQueryItem(name: "t", value: token)]
         pairingURL = components?.url
-    }
-
-    private func refreshErrorText() {
-        errorText = actionErrorText ?? webServerErrorText ?? scanErrorText
     }
 }

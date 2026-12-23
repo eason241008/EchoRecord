@@ -1,6 +1,6 @@
 const state = {
   categories: [], budgets: null,
-  pending: [], pendingCursor: null,
+  pendingCursor: null,
   transactions: [], transactionCursor: null,
   scheduledBills: [], billSuggestions: []
 };
@@ -55,15 +55,24 @@ async function api(path, options = {}) {
 }
 
 function showLogin() {
+  $$('dialog[open]').forEach(dialog => dialog.close());
+  $('#pending-list').replaceChildren();
+  $('#backup-file').value = '';
+  state.budgets = null;
+  $('#budget-form').hidden = true;
+  $$('#settings details').forEach(details => details.open = false);
   $('#app-view').classList.add('hidden');
   $('#login-view').classList.remove('hidden');
   setTimeout(() => $('#pin').focus(), 50);
 }
 
 async function showApp() {
+  const [categories, dashboard] = await Promise.all([api('/api/categories'), api(dashboardPath())]);
+  state.categories = categories;
+  renderDashboard(dashboard);
+  showPanel('dashboard');
   $('#login-view').classList.add('hidden');
   $('#app-view').classList.remove('hidden');
-  await refreshAll();
 }
 
 function toast(message) {
@@ -74,23 +83,36 @@ function toast(message) {
   toast.timer = setTimeout(() => node.classList.add('hidden'), 3000);
 }
 
-async function refreshAll() {
+function showPanel(tab) {
+  $$('[data-tab]').forEach(button => button.classList.toggle('active', button.dataset.tab === tab));
+  $$('.panel').forEach(panel => panel.classList.toggle('active', panel.id === tab));
+}
+
+async function selectPanel(tab) {
+  showPanel(tab);
   try {
-    const [dashboard, categories, budgets, scheduledBills, suggestions] = await Promise.all([
-      api(dashboardPath()), api('/api/categories'), api('/api/budgets'),
-      api('/api/scheduled-bills'), api('/api/scheduled-bill-suggestions')
-    ]);
-    state.categories = categories;
-    state.budgets = budgets;
-    state.scheduledBills = listItems(scheduledBills);
-    state.billSuggestions = listItems(suggestions);
-    renderDashboard(dashboard);
-    populateCategorySelect();
-    renderBudgetForm();
-    renderScheduledBills();
-    renderBillSuggestions();
-    await Promise.all([loadPending(true), loadTransactions(true)]);
+    if (tab === 'dashboard') await loadDashboard();
+    if (tab === 'pending') await loadPending(true);
+    if (tab === 'transactions') await loadTransactions(true);
+    if (tab === 'settings') {
+      if (!state.budgets) {
+        state.budgets = await api('/api/budgets');
+        renderBudgetForm();
+        $('#budget-form').hidden = false;
+      }
+      await loadBills();
+    }
   } catch (error) { toast(error.message); }
+}
+
+async function loadBills() {
+  const [scheduled, suggestions] = await Promise.all([
+    api('/api/scheduled-bills'), api('/api/scheduled-bill-suggestions')
+  ]);
+  state.scheduledBills = listItems(scheduled);
+  state.billSuggestions = listItems(suggestions);
+  renderScheduledBills();
+  renderBillSuggestions();
 }
 
 function dashboardPath() {
@@ -108,14 +130,13 @@ function renderDashboard(data) {
   monthSelect.innerHTML = (data.availableMonths || [data.month]).map(month =>
     `<option value="${escapeHTML(month)}" ${month === data.month ? 'selected' : ''}>${escapeHTML(month)}</option>`
   ).join('');
-  $('#dashboard-month').textContent = data.month;
   $('#dashboard-total').textContent = money(data.confirmedExpenseMinor);
   $('#dashboard-count').textContent = data.transactionCount;
-  $('#dashboard-pending').textContent = data.pendingCount;
   const badge = $('#pending-badge');
   badge.textContent = data.pendingCount;
   badge.classList.toggle('hidden', data.pendingCount === 0);
 
+  $('#budget-notice').classList.toggle('hidden', data.totalBudgetMinor == null && !data.byCategory.some(item => item.budgetMinor != null));
   const overall = $('#overall-budget');
   overall.classList.toggle('hidden', data.totalBudgetMinor == null);
   if (data.totalBudgetMinor != null) {
@@ -125,14 +146,12 @@ function renderDashboard(data) {
     $('#budget-progress').classList.toggle('over', percentage > 100);
   }
 
-  const remainingBills = (data.scheduledOccurrences || data.remainingBills || []).filter(bill => !bill.isPaid);
-  const upcomingScheduledMinor = data.scheduledRemainingMinor ?? data.upcomingScheduledMinor ?? remainingBills.reduce((sum, bill) => sum + (bill.expectedAmountMinor ?? bill.amountMinor ?? 0), 0);
+  const remainingBills = (data.scheduledOccurrences || []).filter(bill => !bill.isPaid);
   const transferNeededMinor = (data.byCategory || []).reduce((sum, item) => sum + Math.max(0, -(item.remainingMinor ?? 0)), 0);
-  const projectedRemainingMinor = data.projectedMonthEndRemainingMinor ?? data.projectedRemainingMinor ??
-    (data.totalBudgetMinor == null ? null : (data.remainingMinor ?? 0) - upcomingScheduledMinor);
+  const projectedRemainingMinor = data.projectedMonthEndRemainingMinor;
   const forecast = $('#forecast-summary');
   forecast.classList.toggle('hidden', data.totalBudgetMinor == null && remainingBills.length === 0);
-  $('#remaining-bills-total').textContent = money(upcomingScheduledMinor);
+  $('#remaining-bills-total').textContent = money(data.scheduledRemainingMinor || 0);
   $('#remaining-bills-count').textContent = `${remainingBills.length} 笔`;
   $('#projected-balance').textContent = projectedRemainingMinor == null ? '未设置总预算' : money(projectedRemainingMinor);
   $('#projected-balance').classList.toggle('danger', projectedRemainingMinor != null && projectedRemainingMinor < 0);
@@ -168,18 +187,13 @@ function renderDashboard(data) {
     }).join('');
   }
 
-  const billsRoot = $('#dashboard-scheduled-bills');
-  if (!remainingBills.length) {
-    billsRoot.className = 'compact-list empty-state';
-    billsRoot.textContent = '本月没有待支付固定账单';
-  } else {
-    billsRoot.className = 'compact-list';
-    billsRoot.innerHTML = remainingBills.map(bill => `<div class="compact-card compact-card-heading">
-      <div><h4>${escapeHTML(bill.merchantName || bill.merchant)}</h4><div class="compact-meta">预计 ${escapeHTML(bill.dueDate || bill.nextDueDate || '')}</div></div>
-      <strong>${money(bill.expectedAmountMinor ?? bill.amountMinor)}</strong></div>`).join('');
-  }
+  $('#upcoming').classList.toggle('hidden', !remainingBills.length);
+  $('#dashboard-scheduled-bills').innerHTML = remainingBills.map(bill => `<div class="compact-card compact-card-heading">
+    <div><h4>${escapeHTML(bill.merchantName)}</h4><div class="compact-meta">预计 ${escapeHTML(bill.dueDate)}</div></div>
+    <strong>${money(bill.expectedAmountMinor)}</strong></div>`).join('');
 
   const trend = data.trend || [];
+  $('#spending-trend').classList.toggle('hidden', !trend.length);
   const maxTrend = Math.max(1, ...trend.map(x => Math.max(x.expenseMinor, x.totalBudgetMinor || 0)));
   $('#monthly-trend').innerHTML = trend.map(item => `
     <div class="trend-column" title="${escapeHTML(item.month)}：${money(item.expenseMinor)}，${item.transactionCount} 笔">
@@ -206,11 +220,20 @@ function queryPath(base, cursor, includeFilters = false) {
 }
 
 async function loadPending(reset = false) {
-  const page = await api(queryPath('/api/pending', reset ? null : state.pendingCursor));
-  state.pending = reset ? page.items : [...state.pending, ...page.items];
-  state.pendingCursor = page.nextCursor;
-  renderPending(state.pending);
-  $('#pending-more').classList.toggle('hidden', !page.nextCursor);
+  const more = $('#pending-more');
+  if (more.disabled || (reset && $('#pending-list [data-dirty]'))) return;
+  more.disabled = true;
+  try {
+    const page = await api(queryPath('/api/pending', reset ? null : state.pendingCursor));
+    const root = $('#pending-list');
+    // A user may have started editing while the refresh was in flight.
+    if (reset && root.querySelector('[data-dirty]')) return;
+    if (reset) root.replaceChildren();
+    root.insertAdjacentHTML('beforeend', page.items.map(pendingCard).join(''));
+    state.pendingCursor = page.nextCursor;
+    more.classList.toggle('hidden', !page.nextCursor);
+    if (!root.childElementCount) root.innerHTML = '<div class="empty-state">没有待确认交易</div>';
+  } finally { more.disabled = false; }
 }
 
 async function loadTransactions(reset = false) {
@@ -221,20 +244,25 @@ async function loadTransactions(reset = false) {
   $('#transaction-more').classList.toggle('hidden', !page.nextCursor);
 }
 
-function renderPending(items) {
-  const root = $('#pending-list');
-  if (!items.length) { root.innerHTML = '<div class="empty-state">没有待确认交易</div>'; return; }
-  root.innerHTML = items.map(item => `
-    <article class="transaction-card" data-id="${item.id}">
-      <div><h3>${escapeHTML(item.merchantRaw)}</h3><div class="transaction-meta">${displayDate(item.purchasedAt)} · 卡尾号 ${escapeHTML(item.cardLast4 || '—')} · ${escapeHTML(item.paymentMethod || '')}</div></div>
-      <div class="amount">${money(item.amountMinor)}</div>
-      <div class="pending-editor"><label>确认商户</label><input class="pending-merchant" value="${escapeHTML(item.merchantNormalized)}" maxlength="120">
-        <div class="raw-merchant">银行原文：${escapeHTML(item.merchantRaw)}</div></div>
-      <div class="transaction-actions"><select class="pending-category" aria-label="交易分类">${categoryOptions(item.categoryID)}</select>
-        <button class="ghost ignore-button">忽略</button><button class="primary confirm-button" style="margin-top:0;width:auto">确认</button></div>
-      <label style="grid-column:1/-1;margin:0"><input class="create-rule" type="checkbox" style="width:auto"> 以后同名商户自动选择此分类</label>
-      <label style="grid-column:1/-1;margin:0"><input class="remember-merchant" type="checkbox" checked style="width:auto"> 记住店名，后续同一银行商户自动使用</label>
-    </article>`).join('');
+function pendingCard(item) {
+  return `<article class="transaction-card" data-id="${escapeHTML(item.id)}">
+    <label class="pending-heading">
+      <span aria-hidden="true">✎</span>
+      <input class="pending-merchant" aria-label="修改商户名" value="${escapeHTML(item.merchantNormalized)}" maxlength="120">
+    </label>
+    <div class="amount">${money(item.amountMinor)}</div>
+    <details class="pending-details transaction-meta">
+      <summary>${displayDate(item.purchasedAt)} · 详情</summary>
+      <p>银行原文：${escapeHTML(item.merchantRaw)} · 卡尾号 ${escapeHTML(item.cardLast4 || '—')} · ${escapeHTML(item.paymentMethod || '')}</p>
+    </details>
+    <label class="checkbox-row hidden"><input class="remember-merchant" type="checkbox" checked> 同步修改同一商户的历史和后续交易</label>
+    <div class="transaction-actions">
+      <select class="pending-category" aria-label="交易分类">${categoryOptions(item.categoryID)}</select>
+      <button class="ghost ignore-button">忽略</button>
+      <button class="primary compact confirm-button">确认</button>
+    </div>
+    <label class="checkbox-row ${item.categoryID ? '' : 'hidden'}"><input class="create-rule" type="checkbox"> 下次自动选择此分类</label>
+  </article>`;
 }
 
 function renderTransactions(items) {
@@ -248,8 +276,6 @@ function renderTransactions(items) {
       <div class="transaction-actions"><button class="ghost edit-button">编辑</button><button class="ghost danger delete-button">删除</button></div>
     </article>`).join('');
 }
-
-function populateCategorySelect() { $('#category').innerHTML = categoryOptions($('#category').value); }
 
 function renderBudgetForm() {
   $('#monthly-budget').value = state.budgets?.monthlyTotalMinor == null ? '' : (state.budgets.monthlyTotalMinor / 100).toFixed(2);
@@ -294,7 +320,8 @@ async function saveBudgets(event) {
     state.budgets = await api('/api/budgets', { method: 'PUT', body: JSON.stringify({ monthlyTotalMinor, categories }) });
     $('#budget-error').textContent = '';
     toast('预算已保存');
-    await refreshAll();
+    renderBudgetForm();
+    await loadDashboard();
   } catch (error) { $('#budget-error').textContent = error.message; }
 }
 
@@ -369,13 +396,13 @@ async function saveScheduledBill(event) {
     await api(id ? `/api/scheduled-bills/${encodeURIComponent(id)}` : '/api/scheduled-bills', {
       method: id ? 'PUT' : 'POST', body: JSON.stringify(payload)
     });
-    $('#scheduled-bill-dialog').close(); toast(id ? '固定账单已更新' : '固定账单已添加'); await refreshAll();
+    $('#scheduled-bill-dialog').close(); toast(id ? '固定账单已更新' : '固定账单已添加'); await loadBills();
   } catch (error) { $('#scheduled-bill-error').textContent = error.message; }
 }
 
 async function deleteScheduledBill(id) {
   if (!confirm('删除这个固定账单？已有交易不会受到影响。')) return;
-  try { await api(`/api/scheduled-bills/${encodeURIComponent(id)}`, { method: 'DELETE' }); toast('固定账单已删除'); await refreshAll(); }
+  try { await api(`/api/scheduled-bills/${encodeURIComponent(id)}`, { method: 'DELETE' }); toast('固定账单已删除'); await loadBills(); }
   catch (error) { toast(error.message); }
 }
 
@@ -384,7 +411,7 @@ async function confirmBillSuggestion(card) {
   if (!isValidScheduledBill(payload)) { toast('请填写有效商户、金额、周期和下次日期'); return; }
   try {
     await api(`/api/scheduled-bill-suggestions/${encodeURIComponent(card.dataset.id)}/confirm`, { method: 'POST', body: JSON.stringify(payload) });
-    toast('已确认并创建固定账单'); await refreshAll();
+    toast('已确认并创建固定账单'); await loadBills();
   } catch (error) { toast(error.message); }
 }
 
@@ -392,28 +419,35 @@ async function dismissBillSuggestion(card) {
   if (!confirm('永久忽略这个商户的重复账单建议？以后不会再次提示。')) return;
   try {
     await api(`/api/scheduled-bill-suggestions/${encodeURIComponent(card.dataset.id)}/dismiss`, { method: 'POST' });
-    toast('已永久忽略该建议'); await refreshAll();
+    toast('已永久忽略该建议'); await loadBills();
   } catch (error) { toast(error.message); }
 }
 
-async function confirmPending(card) {
+async function resolvePending(card, action) {
+  const merchant = card.querySelector('.pending-merchant');
   const category = card.querySelector('.pending-category').value;
-  const merchant = card.querySelector('.pending-merchant').value.trim();
-  if (!merchant) { toast('商户不能为空'); return; }
+  const name = merchant.value.trim();
+  const confirming = action === 'confirm';
+  if (confirming && !name) { toast('商户不能为空'); return; }
+  if (!confirming && !confirm('忽略这笔短信识别结果？')) return;
+  const remember = name !== merchant.defaultValue && card.querySelector('.remember-merchant').checked;
+  const body = confirming ? JSON.stringify({
+    categoryID: category ? Number(category) : null, merchantNormalized: name,
+    createRule: Boolean(category) && card.querySelector('.create-rule').checked,
+    rememberMerchant: remember
+  }) : undefined;
+  const buttons = card.querySelectorAll('button');
+  buttons.forEach(button => button.disabled = true);
   try {
-    await api(`/api/transactions/${card.dataset.id}/confirm`, { method: 'POST', body: JSON.stringify({
-      categoryID: category ? Number(category) : null, merchantNormalized: merchant,
-      createRule: card.querySelector('.create-rule').checked,
-      rememberMerchant: card.querySelector('.remember-merchant').checked
-    }) });
-    toast('交易已确认'); await refreshAll();
-  } catch (error) { toast(error.message); }
-}
-
-async function ignorePending(card) {
-  if (!confirm('忽略这笔短信识别结果？')) return;
-  try { await api(`/api/transactions/${card.dataset.id}/ignore`, { method: 'POST' }); toast('已忽略'); await refreshAll(); }
-  catch (error) { toast(error.message); }
+    await api(`/api/transactions/${card.dataset.id}/${action}`, { method: 'POST', body });
+    card.remove();
+    toast(confirming ? '交易已确认' : '已忽略');
+    if (!$('#pending-list article') || (confirming && remember)) await loadPending(true);
+    await loadDashboard();
+  } catch (error) {
+    buttons.forEach(button => button.disabled = false);
+    toast(error.message);
+  }
 }
 
 function openTransactionDialog(item = null) {
@@ -443,13 +477,13 @@ async function saveTransaction(event) {
   }
   try {
     await api(id ? `/api/transactions/${id}` : '/api/transactions/manual', { method: id ? 'PUT' : 'POST', body: JSON.stringify(payload) });
-    $('#transaction-dialog').close(); toast(id ? '交易已更新' : '交易已添加'); await refreshAll();
+    $('#transaction-dialog').close(); toast(id ? '交易已更新' : '交易已添加'); await loadTransactions(true);
   } catch (error) { $('#form-error').textContent = error.message; }
 }
 
 async function deleteTransaction(id) {
   if (!confirm('永久删除这笔交易及其关联短信导入记录？此操作不能撤销。')) return;
-  try { await api(`/api/transactions/${id}`, { method: 'DELETE' }); toast('交易已删除'); await refreshAll(); }
+  try { await api(`/api/transactions/${id}`, { method: 'DELETE' }); toast('交易已删除'); await loadTransactions(true); }
   catch (error) { toast(error.message); }
 }
 
@@ -461,7 +495,7 @@ async function restoreBackup() {
   if (!confirm('最后确认：当前账本将被完整备份内容替换，此操作不能撤销。')) return;
   try {
     await api('/api/backup/restore', { method: 'POST', body: file, headers: { 'Content-Type': 'application/json' } });
-    state.transactions = []; state.pending = [];
+    state.transactions = [];
     showLogin();
     $('#login-error').textContent = '账本恢复成功，请使用当前 Mac 菜单栏 PIN 重新登录。';
   } catch (error) { toast(error.message); }
@@ -474,7 +508,12 @@ function bindEvents() {
     catch (error) { $('#login-error').textContent = error.message; }
   });
   $('#logout-button').addEventListener('click', async () => { await api('/api/logout', { method: 'POST' }); showLogin(); });
-  $('#refresh-button').addEventListener('click', loadDashboard);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !$('#app-view').classList.contains('hidden')) {
+      loadDashboard();
+      if ($('#pending.active')) loadPending(true).catch(error => toast(error.message));
+    }
+  });
   $('#dashboard-month-select').addEventListener('change', loadDashboard);
   $('#add-button').addEventListener('click', () => openTransactionDialog());
   $('#dialog-close').addEventListener('click', () => $('#transaction-dialog').close());
@@ -488,10 +527,18 @@ function bindEvents() {
   $('#transaction-filters').addEventListener('submit', event => { event.preventDefault(); loadTransactions(true).catch(error => toast(error.message)); });
   $('#filter-clear').addEventListener('click', () => { $('#filter-from').value = ''; $('#filter-to').value = ''; loadTransactions(true).catch(error => toast(error.message)); });
   $('#restore-button').addEventListener('click', restoreBackup);
-  $$('.tabs button').forEach(button => button.addEventListener('click', () => {
-    $$('.tabs button').forEach(x => x.classList.remove('active')); $$('.panel').forEach(x => x.classList.remove('active'));
-    button.classList.add('active'); $(`#${button.dataset.tab}`).classList.add('active');
-  }));
+  $$('[data-tab]').forEach(button => button.addEventListener('click', () => selectPanel(button.dataset.tab)));
+  $('#pending-list').addEventListener('input', event => {
+    const field = event.target;
+    const card = field.closest('article');
+    card.dataset.dirty = 'true';
+    if (field.matches('.pending-merchant')) {
+      card.querySelector('.remember-merchant').closest('label').classList.toggle('hidden', field.value.trim() === field.defaultValue);
+    }
+    if (field.matches('.pending-category')) {
+      card.querySelector('.create-rule').closest('label').classList.toggle('hidden', !field.value);
+    }
+  });
   document.addEventListener('click', event => {
     const billCard = event.target.closest('.scheduled-bill-card');
     if (billCard) {
@@ -507,8 +554,8 @@ function bindEvents() {
     }
     const card = event.target.closest('.transaction-card');
     if (!card) return;
-    if (event.target.closest('.confirm-button')) confirmPending(card);
-    if (event.target.closest('.ignore-button')) ignorePending(card);
+    if (event.target.closest('.confirm-button')) resolvePending(card, 'confirm');
+    if (event.target.closest('.ignore-button')) resolvePending(card, 'ignore');
     if (event.target.closest('.edit-button')) openTransactionDialog(state.transactions.find(x => x.id === card.dataset.id));
     if (event.target.closest('.delete-button')) deleteTransaction(card.dataset.id);
   });

@@ -11,8 +11,7 @@
 <body>
   <div id="login-view" class="center-shell hidden">
     <main class="login-card">
-      <div class="brand-mark">¥</div>
-      <p class="eyebrow">LOCAL LEDGER</p>
+      <div class="brand-mark">A$</div>
       <h1>短信账本</h1>
       <p class="muted">输入 Mac 菜单栏中显示的 6 位 PIN。</p>
       <form id="login-form">
@@ -26,72 +25,63 @@
 
   <div id="app-view" class="app-shell hidden">
     <header class="topbar">
-      <div>
-        <p class="eyebrow">PRIVATE · ON YOUR MAC</p>
-        <h1>短信账本</h1>
-      </div>
-      <button id="logout-button" class="ghost small">锁定</button>
+      <h1>短信账本</h1>
+      <button data-tab="settings" class="ghost small">更多</button>
     </header>
 
     <nav class="tabs" aria-label="账本页面">
       <button data-tab="dashboard" class="active">概览</button>
       <button data-tab="pending">待确认 <span id="pending-badge" class="badge hidden">0</span></button>
       <button data-tab="transactions">流水</button>
-      <button data-tab="settings">设置</button>
     </nav>
 
     <main>
       <section id="dashboard" class="panel active">
         <div class="hero-card">
-          <p id="dashboard-month" class="eyebrow"></p>
-          <p class="hero-label">本月已确认支出</p>
+          <div class="hero-heading">
+            <span>已确认支出</span>
+            <select id="dashboard-month-select" aria-label="选择概览月份"></select>
+          </div>
           <p id="dashboard-total" class="hero-amount">A$0.00</p>
           <div class="hero-meta">
             <span><strong id="dashboard-count">0</strong> 笔交易</span>
-            <span><strong id="dashboard-pending">0</strong> 笔待确认</span>
           </div>
         </div>
         <div id="overall-budget" class="budget-card hidden">
           <div class="budget-heading"><span>每月总预算</span><strong id="budget-summary"></strong></div>
           <div class="progress-track large"><div id="budget-progress" class="progress-fill"></div></div>
         </div>
-        <p class="budget-disclaimer">预算计划用于安排支出，不代表银行账户中的真实余额。</p>
+        <p class="budget-disclaimer hidden" id="budget-notice">预算计划用于安排支出，不代表银行账户中的真实余额。</p>
         <div id="forecast-summary" class="summary-grid hidden">
-          <div class="summary-card"><span>本月剩余固定账单</span><strong id="remaining-bills-total">A$0.00</strong><small id="remaining-bills-count">0 笔</small></div>
+          <div class="summary-card"><span>待付固定账单</span><strong id="remaining-bills-total">A$0.00</strong><small id="remaining-bills-count">0 笔</small></div>
           <div class="summary-card"><span>预计月底可用</span><strong id="projected-balance">A$0.00</strong><small>已扣除未支付固定账单</small></div>
           <div class="summary-card"><span>需要调拨</span><strong id="transfer-needed">A$0.00</strong><small>当前超支分类合计</small></div>
         </div>
         <div class="section-heading">
-          <div><p class="eyebrow">BREAKDOWN</p><h2>分类支出</h2></div>
-          <div class="dashboard-controls">
-            <label for="dashboard-month-select">查看月份</label>
-            <select id="dashboard-month-select" aria-label="选择概览月份"></select>
-            <button id="refresh-button" class="ghost small">刷新</button>
-          </div>
+          <h2>分类支出</h2>
         </div>
         <div id="category-breakdown" class="category-list empty-state">暂无已确认支出</div>
-        <div class="section-heading">
-          <div><p class="eyebrow">UPCOMING</p><h2>本月固定账单</h2></div>
+        <div id="upcoming" class="hidden">
+          <div class="section-heading"><h2>待付固定账单</h2></div>
+          <div id="dashboard-scheduled-bills" class="compact-list"></div>
         </div>
-        <div id="dashboard-scheduled-bills" class="compact-list empty-state">本月没有待支付固定账单</div>
-        <div class="section-heading">
-          <div><p class="eyebrow">SIX MONTHS</p><h2>支出趋势</h2></div>
+        <div id="spending-trend" class="hidden">
+          <div class="section-heading"><h2>近六个月支出</h2></div>
+          <div id="monthly-trend" class="trend-chart" aria-label="近六个月支出"></div>
         </div>
-        <div id="monthly-trend" class="trend-chart" aria-label="最近六个月支出趋势"></div>
       </section>
 
       <section id="pending" class="panel">
         <div class="section-heading">
-          <div><p class="eyebrow">REVIEW FIRST</p><h2>待确认交易</h2></div>
+          <h2>待确认交易</h2>
         </div>
-        <p class="muted section-copy">短信识别结果不会直接进入统计。确认商户和分类后才会正式入账。</p>
         <div id="pending-list" class="card-list"></div>
         <button id="pending-more" class="ghost load-more hidden">加载更多</button>
       </section>
 
       <section id="transactions" class="panel">
         <div class="section-heading">
-          <div><p class="eyebrow">HISTORY</p><h2>已确认流水</h2></div>
+          <h2>已确认流水</h2>
           <button id="add-button" class="primary compact">+ 手动记账</button>
         </div>
         <form id="transaction-filters" class="filter-card">
@@ -106,13 +96,14 @@
 
       <section id="settings" class="panel">
         <div class="section-heading">
-          <div><p class="eyebrow">LOCAL BACKUP</p><h2>备份与隐私</h2></div>
+          <h2>更多</h2>
+          <button id="logout-button" class="ghost small">锁定账本</button>
         </div>
-        <div class="settings-card">
-          <h3>每月重复预算</h3>
-          <p class="muted">预算模板只用于未来月份；每个月会保存独立快照，修改模板不会改写历史。结转从开启月份开始计算。</p>
+        <details class="settings-card">
+          <summary>每月重复预算</summary>
+          <p class="muted">首次设置从当月生效，之后修改额度只影响未来月份。结转从开启月份开始计算。</p>
           <p class="muted budget-disclaimer">预算目标与可用额度都是计划数字，不是银行账户余额。</p>
-          <form id="budget-form">
+          <form id="budget-form" hidden>
             <label for="monthly-budget">总预算（AUD，留空即关闭）</label>
             <input id="monthly-budget" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="例如 2500.00">
             <div class="budget-field-head" aria-hidden="true"><span>分类 / 每月金额</span><span>结转</span><span>目标金额 / 截止月</span></div>
@@ -120,19 +111,18 @@
             <p id="budget-error" class="error" role="alert"></p>
             <button type="submit" class="primary compact">保存预算</button>
           </form>
-        </div>
-        <div class="settings-card">
-          <div class="settings-heading"><div><h3>固定账单与订阅</h3><p class="muted">只记录你确认的账单；系统不会自动创建或扣款。</p></div><button id="add-bill-button" class="primary compact" type="button">+ 添加</button></div>
+        </details>
+        <details class="settings-card">
+          <summary>固定账单与订阅</summary>
+          <button id="add-bill-button" class="ghost small" type="button">+ 添加固定账单</button>
           <div id="scheduled-bill-list" class="compact-list"></div>
-        </div>
-        <div class="settings-card">
           <h3>可能的重复账单</h3>
           <p class="muted">根据至少三笔已确认消费推测。请先检查商户、金额、周期和下次日期，再确认。</p>
           <div id="bill-suggestion-list" class="compact-list"></div>
-        </div>
-        <div class="settings-card">
-          <h3>导出账本</h3>
-          <p class="muted">建议定期导出。删除 Mac 上的应用不会自动上传或恢复这些数据。</p>
+        </details>
+        <details class="settings-card">
+          <summary>导出与恢复</summary>
+          <p class="muted">CSV 仅含已确认流水。JSON 可恢复整个账本，含短信原文，请妥善保管。</p>
           <div class="button-row">
             <a class="primary button-link" href="/api/export.csv" download>下载 CSV</a>
             <a class="ghost button-link" href="/api/backup.json" download>下载完整 JSON 备份</a>
@@ -143,15 +133,15 @@
             <input id="backup-file" type="file" accept="application/json,.json">
             <button id="restore-button" type="button" class="ghost danger">验证并恢复</button>
           </div>
-        </div>
-        <div class="settings-card privacy-note">
-          <h3>本地数据边界</h3>
+        </details>
+        <details class="settings-card">
+          <summary>关于与隐私</summary>
           <ul>
             <li>短信数据库仅以只读模式打开。</li>
             <li>网页只在当前个人热点或私有局域网中监听。</li>
             <li>没有云端账号、外部分析或第三方 AI。</li>
           </ul>
-        </div>
+        </details>
       </section>
     </main>
   </div>
@@ -159,7 +149,7 @@
   <dialog id="transaction-dialog">
     <form id="transaction-form" method="dialog">
       <div class="dialog-heading">
-        <div><p class="eyebrow">TRANSACTION</p><h2 id="dialog-title">手动记账</h2></div>
+        <h2 id="dialog-title">手动记账</h2>
         <button id="dialog-close" type="button" class="icon-button" aria-label="关闭">×</button>
       </div>
       <input id="transaction-id" type="hidden">
@@ -173,7 +163,7 @@
       <label for="category">分类</label>
       <select id="category"><option value="">未分类</option></select>
       <label for="note">备注</label>
-      <textarea id="note" rows="3" maxlength="300"></textarea>
+      <textarea id="note" rows="2" maxlength="300"></textarea>
       <p id="form-error" class="error" role="alert"></p>
       <button type="submit" class="primary">保存交易</button>
     </form>
@@ -182,7 +172,7 @@
   <dialog id="scheduled-bill-dialog">
     <form id="scheduled-bill-form" method="dialog">
       <div class="dialog-heading">
-        <div><p class="eyebrow">SCHEDULE</p><h2 id="scheduled-bill-dialog-title">添加固定账单</h2></div>
+        <h2 id="scheduled-bill-dialog-title">添加固定账单</h2>
         <button id="scheduled-bill-dialog-close" type="button" class="icon-button" aria-label="关闭">×</button>
       </div>
       <input id="scheduled-bill-id" type="hidden">

@@ -1,0 +1,104 @@
+// Run with Node and an installed Chrome. No network, Messages or ledger access.
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+function exerciseLedger() {
+  const assert = (value, message) => { if (!value) throw Error(message); };
+  const items = ['Cafe', 'Market', 'Books'].map(id => ({
+    id, merchantRaw: id, merchantNormalized: id, amountMinor: 1250,
+    purchasedAt: '2026-08-13T02:00:00Z', cardLast4: '5333', paymentMethod: 'VISA Apple Pay'
+  }));
+  const reads = [];
+  window.confirm = () => true;
+  window.fetch = async (url, options) => {
+    const path = url.split('?')[0];
+    if (options.method === 'POST') {
+      const item = items.findIndex(x => path.startsWith('/api/transactions/' + x.id + '/'));
+      assert(item >= 0, 'Unknown transaction');
+      items.splice(item, 1);
+      return Response.json({});
+    }
+    reads.push(path);
+    const data = {
+      '/api/status': {authenticated: true},
+      '/api/dashboard': {month: '2026-08', confirmedExpenseMinor: 2450, transactionCount: 1,
+        pendingCount: items.length, trend: [0, 850, 3100, 1100, 900, 2450].map((expenseMinor, i) =>
+          ({month: '2026-0' + (i + 3), expenseMinor, transactionCount: i})), byCategory: [{category:'餐饮',amountMinor:2450}]},
+      '/api/categories': [{id:1,name:'餐饮'}], '/api/budgets': {},
+      '/api/scheduled-bills': [], '/api/scheduled-bill-suggestions': [],
+      '/api/pending': {items:items.slice(0,2),nextCursor:items.length>2?'more':null},
+      '/api/transactions': {items:[]}
+    };
+    if (url.includes('cursor=more')) return Response.json({items:items.slice(2)});
+    assert(path in data, 'Unexpected API ' + path);
+    return Response.json(data[path]);
+  };
+  const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+  window.addEventListener('load', async () => {
+    try {
+      await settle();
+      const screen = location.hash.slice(1);
+      document.querySelector('[data-tab="' + (screen || 'pending') + '"]').click();
+      await settle();
+      if (screen) return;
+      const input = () => document.querySelector('[data-id="Market"] .pending-merchant');
+      input().value = '蔬果店';
+      input().dispatchEvent(new Event('input', { bubbles:true }));
+      const category = document.querySelector('[data-id="Market"] select');
+      category.value = '1';
+      category.dispatchEvent(new Event('input', { bubbles:true }));
+      assert(document.querySelector('.tabs').children.length === 3, 'Navigation');
+      assert(!category.closest('article').querySelector('.create-rule').closest('label').classList.contains('hidden'), 'Rule hidden');
+      document.querySelector('#pending-more').click();
+      await settle();
+      assert(input().value === '蔬果店', 'Pagination lost draft');
+      assert(document.querySelector('[data-id="Books"]'), 'Missing next page');
+      reads.length = 0;
+      document.querySelector('.confirm-button').click();
+      await settle();
+      assert(input().value === '蔬果店' && input().closest('article').querySelector('select').value === '1', 'Confirm lost draft');
+      document.querySelector('[data-id="Books"] .ignore-button').click();
+      await settle();
+      assert(input().value === '蔬果店' && document.querySelector('#pending-badge').textContent === '1', 'Ignore lost draft or count');
+      assert(!reads.some(x => ['/api/categories','/api/budgets','/api/scheduled-bills','/api/pending'].includes(x)), 'Unrelated reload');
+      document.querySelector('[data-tab="transactions"]').click();
+      await settle();
+      document.querySelector('#add-button').click();
+      assert(document.querySelector('#transaction-dialog').open && document.querySelector('#category').options.length === 2, 'Manual entry');
+      document.querySelector('#transaction-dialog').close();
+      document.querySelector('[data-tab="settings"]').click();
+      await settle();
+      assert(!document.querySelector('#budget-form').hidden && document.querySelector('#restore-button'), 'Settings missing');
+      document.querySelector('[data-tab="pending"]').click();
+      await settle();
+      assert(input().value === '蔬果店', 'Tab switch lost draft');
+      document.querySelector('.confirm-button').click();
+      await settle();
+      assert(document.querySelector('#pending-list .empty-state') && document.querySelector('#pending-badge').classList.contains('hidden'), 'Last confirmation');
+      document.body.textContent = 'PASS';
+    } catch (error) { document.body.textContent = 'FAIL ' + error.message; }
+  });
+}
+
+const dir = mkdtempSync(join(tmpdir(), 'echo-web-'));
+try {
+  const read = name => readFileSync(new URL('../MacSMSLedger/Resources/Web/' + name, import.meta.url), 'utf8');
+  const html = read('index.html')
+    .replace('<link rel="stylesheet" href="/styles.css">', () => '<style>' + read('styles.css') + '</style>')
+    .replace('<script src="/app.js" defer></script>', () => '<script>(' + exerciseLedger + ')();</script><script>' + read('app.js') + '</script>');
+  const file = join(dir, 'ledger.html');
+  writeFileSync(file, html);
+  const chrome = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  const screen = process.argv[2];
+  const preview = join(dir, 'preview.html');
+  if (screen) writeFileSync(preview, '<style>body{margin:0}iframe{border:0}</style><iframe width="390" height="844" src="ledger.html#' + screen + '"></iframe>');
+  const output = execFileSync(chrome, ['--headless','--disable-background-networking','--no-first-run',
+    '--user-data-dir=' + dir, '--virtual-time-budget=1800', '--window-size=390,844',
+    ...(screen ? ['--screenshot=' + screen + '.png'] : ['--dump-dom']),
+    pathToFileURL(screen ? preview : file).href], {encoding:'utf8',stdio:['ignore','pipe','ignore']});
+  if (!screen && !output.includes('<body>PASS</body>')) throw Error(output.match(/<body>FAIL [^<]*/)?.[0] || 'Smoke test did not finish');
+  console.log(screen || 'Web smoke test passed');
+} finally { rmSync(dir, {recursive:true, force:true}); }
