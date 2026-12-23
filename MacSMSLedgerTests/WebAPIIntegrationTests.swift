@@ -136,7 +136,16 @@ final class WebAPIIntegrationTests: XCTestCase {
             XCTAssertEqual(exactDayPage.items.map(\.merchantNormalized), ["Cafe"])
             var ledgerCalendar = Calendar(identifier: .gregorian)
             ledgerCalendar.timeZone = TimeZone(identifier: "Australia/Sydney")!
-            XCTAssertEqual(ledgerCalendar.component(.day, from: exactDayPage.items[0].purchasedAt), 1)
+            let entry = try XCTUnwrap(exactDayPage.items.first)
+            XCTAssertEqual(ledgerCalendar.component(.day, from: entry.purchasedAt), 1)
+            let edit = try await Self.request(
+                baseURL: baseURL, path: "/api/transactions/\(entry.id)", method: "PUT", cookie: cookie,
+                json: ["merchant": "Cafe 2", "amountMinor": 1500, "purchasedAt": "2025-02-01T01:00:00Z",
+                       "rememberMerchant": false]
+            )
+            XCTAssertEqual(edit.response.statusCode, 200)
+            let updated = try await store.transactions(state: .confirmed)
+            XCTAssertEqual(updated.first { $0.id == entry.id }?.merchantNormalized, "Cafe 2")
         }
     }
 

@@ -10,7 +10,13 @@ actor LedgerStore {
     private let isoFormatter: ISO8601DateFormatter
     private let calendar: Calendar
 
-    init(databaseURL: URL, parser: BankMessageParser = BankMessageParser()) throws {
+    private let budgetNow: @Sendable () -> Date
+
+    init(
+        databaseURL: URL, parser: BankMessageParser = BankMessageParser(),
+        budgetNow: @escaping @Sendable () -> Date = { Date() }
+    ) throws {
+        self.budgetNow = budgetNow
         try FileManager.default.createDirectory(
             at: databaseURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
@@ -22,7 +28,6 @@ actor LedgerStore {
         calendar.timeZone = TimeZone(identifier: "Australia/Sydney") ?? .current
         self.calendar = calendar
         try Self.migrate(database)
-        _ = try reprocessUnrecognizedMessages()
     }
 
     /// Closes the app-owned SQLite connection during controlled shutdown or
@@ -1220,7 +1225,7 @@ actor LedgerStore {
         let snapshot = try database.prepare("SELECT 1 FROM budget_month_snapshots WHERE month = ?")
         try snapshot.bind(month, at: 1)
         if try !snapshot.step() {
-            let currentMonth = monthBounds(containing: Date()).name
+            let currentMonth = monthBounds(containing: budgetNow()).name
             if month == currentMonth {
                 try ensureBudgetSnapshot(for: date)
             } else if month > currentMonth {
@@ -1329,7 +1334,7 @@ actor LedgerStore {
                 goalMonth: snapshot.string(at: 6), goalStartMonth: snapshot.string(at: 7)
             )
         }
-        guard month >= monthBounds(containing: Date()).name else { return nil }
+        guard month >= monthBounds(containing: budgetNow()).name else { return nil }
         return try budgetConfiguration().categories.first { $0.categoryID == categoryID }
     }
 

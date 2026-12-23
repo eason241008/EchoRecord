@@ -104,7 +104,9 @@ final class BudgetPlanningTests: XCTestCase {
     private func makeStore() throws -> (LedgerStore, URL) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return (try LedgerStore(databaseURL: directory.appendingPathComponent("ledger.sqlite3")), directory)
+        // These cases preview future budgets relative to August, independent of the test run date.
+        let august = date(2026, 8, 1)
+        return (try LedgerStore(databaseURL: directory.appendingPathComponent("ledger.sqlite3"), budgetNow: { august }), directory)
     }
 
     private func date(_ year: Int, _ month: Int, _ day: Int) -> Date {

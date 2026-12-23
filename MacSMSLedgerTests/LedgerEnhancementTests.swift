@@ -81,7 +81,8 @@ final class LedgerEnhancementTests: XCTestCase {
         let dining = try XCTUnwrap(availableCategories.first { $0.name == "餐饮" })
         try await store.replaceBudgets(
             monthlyTotalMinor: 10_000,
-            categoryLimits: [.init(categoryID: dining.id, monthlyLimitMinor: 4_000)]
+            categoryLimits: [.init(categoryID: dining.id, monthlyLimitMinor: 4_000)],
+            effectiveMonth: date(2026, 8, 1)
         )
         _ = try await store.addManual(merchant: "A", amountMinor: 2_500, purchasedAt: date(2026, 8, 2), categoryID: dining.id, note: nil)
         _ = try await store.addManual(merchant: "B", amountMinor: 1_000, purchasedAt: date(2026, 6, 2), categoryID: nil, note: nil)

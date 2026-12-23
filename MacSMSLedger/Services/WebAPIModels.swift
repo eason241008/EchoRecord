@@ -18,20 +18,11 @@ struct ConfirmTransactionRequest: Codable, Sendable {
     let rememberMerchant: Bool?
 }
 
-struct ManualTransactionRequest: Codable, Sendable {
+struct TransactionInput: Codable, Sendable {
     let merchant: String
     let amountMinor: Int64
     /// Bundled web clients send a ledger-local calendar date. `purchasedAt`
     /// remains accepted for compatibility with older clients.
-    let purchasedDate: String?
-    let purchasedAt: Date?
-    let categoryID: Int64?
-    let note: String?
-}
-
-struct UpdateTransactionRequest: Codable, Sendable {
-    let merchant: String
-    let amountMinor: Int64
     let purchasedDate: String?
     let purchasedAt: Date?
     let categoryID: Int64?

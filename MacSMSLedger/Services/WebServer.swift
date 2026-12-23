@@ -350,7 +350,7 @@ actor WebServerController {
         router.post("/api/transactions/manual") { request, context -> Response in
             guard await isAuthenticated(request, using: authentication) else { return unauthorizedResponse() }
             do {
-                let input = try await request.decode(as: ManualTransactionRequest.self, context: context)
+                let input = try await request.decode(as: TransactionInput.self, context: context)
                 let id = try await store.addManual(
                     merchant: input.merchant,
                     amountMinor: input.amountMinor,
@@ -366,7 +366,7 @@ actor WebServerController {
             guard await isAuthenticated(request, using: authentication) else { return unauthorizedResponse() }
             guard let id = context.parameters.get("id") else { return errorResponse("缺少交易编号", status: .badRequest) }
             do {
-                let input = try await request.decode(as: UpdateTransactionRequest.self, context: context)
+                let input = try await request.decode(as: TransactionInput.self, context: context)
                 try await store.updateTransaction(
                     id: String(id),
                     merchant: input.merchant,
