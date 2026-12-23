@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#16261f">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f7f8fc">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#15161d">
   <title>短信账本</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -25,28 +26,39 @@
 
   <div id="app-view" class="app-shell hidden">
     <header class="topbar">
-      <h1>短信账本</h1>
+      <h1 id="page-title">支出概览</h1>
+      <select id="dashboard-month-select" aria-label="选择概览月份"></select>
       <button data-tab="settings" class="ghost small">更多</button>
+      <button id="logout-button" class="ghost small hidden">锁定账本</button>
     </header>
 
     <nav class="tabs" aria-label="账本页面">
-      <button data-tab="dashboard" class="active">概览</button>
-      <button data-tab="pending">待确认 <span id="pending-badge" class="badge hidden">0</span></button>
-      <button data-tab="transactions">流水</button>
+      <button data-tab="dashboard" class="active" aria-current="page">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h7v7H3z M14 4h7v4h-7z M3 15h7v5H3z M14 12h7v8h-7z"/></svg>概览
+      </button>
+      <button data-tab="pending">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16l2 11v5H2v-5z M2 14h6l2 3h4l2-3h6 M9 9l2 2 4-4"/></svg>待确认
+        <span id="pending-badge" class="badge hidden">0</span>
+      </button>
+      <button data-tab="transactions">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v19l-4-2-3 2-3-2-4 2z M9 8h6M9 12h6M9 16h3"/></svg>流水
+      </button>
     </nav>
 
     <main>
       <section id="dashboard" class="panel active">
-        <div class="hero-card">
-          <div class="hero-heading">
-            <span>已确认支出</span>
-            <select id="dashboard-month-select" aria-label="选择概览月份"></select>
-          </div>
-          <p id="dashboard-total" class="hero-amount">A$0.00</p>
-          <div class="hero-meta">
-            <span><strong id="dashboard-count">0</strong> 笔交易</span>
-          </div>
+        <p class="hero-label">已确认支出 · <span id="dashboard-count">0</span> 笔</p>
+        <p id="dashboard-total" class="hero-amount">A$0.00</p>
+        <div id="spending-trend" class="hidden">
+          <div class="section-heading"><h2>近六个月支出</h2><span id="month-change"></span></div>
+          <div id="monthly-trend" class="trend-chart" aria-label="近六个月支出"></div>
         </div>
+        <div class="summary-grid metrics">
+          <div class="summary-card"><span>剩余预算</span><strong id="budget-remaining">未设置</strong></div>
+          <div class="summary-card"><span>平均每笔</span><strong id="average-expense">—</strong></div>
+        </div>
+        <div class="section-heading"><h2>分类支出</h2><span>金额 / 占比</span></div>
+        <div id="category-breakdown" class="category-list empty-state">暂无已确认支出</div>
         <div id="overall-budget" class="budget-card hidden">
           <div class="budget-heading"><span>每月总预算</span><strong id="budget-summary"></strong></div>
           <div class="progress-track large"><div id="budget-progress" class="progress-fill"></div></div>
@@ -57,24 +69,13 @@
           <div class="summary-card"><span>预计月底可用</span><strong id="projected-balance">A$0.00</strong><small>已扣除未支付固定账单</small></div>
           <div class="summary-card"><span>需要调拨</span><strong id="transfer-needed">A$0.00</strong><small>当前超支分类合计</small></div>
         </div>
-        <div class="section-heading">
-          <h2>分类支出</h2>
-        </div>
-        <div id="category-breakdown" class="category-list empty-state">暂无已确认支出</div>
         <div id="upcoming" class="hidden">
           <div class="section-heading"><h2>待付固定账单</h2></div>
           <div id="dashboard-scheduled-bills" class="compact-list"></div>
         </div>
-        <div id="spending-trend" class="hidden">
-          <div class="section-heading"><h2>近六个月支出</h2></div>
-          <div id="monthly-trend" class="trend-chart" aria-label="近六个月支出"></div>
-        </div>
       </section>
 
       <section id="pending" class="panel">
-        <div class="section-heading">
-          <h2>待确认交易</h2>
-        </div>
         <div id="pending-list" class="card-list"></div>
         <button id="pending-more" class="ghost load-more hidden">加载更多</button>
       </section>
@@ -95,10 +96,6 @@
       </section>
 
       <section id="settings" class="panel">
-        <div class="section-heading">
-          <h2>更多</h2>
-          <button id="logout-button" class="ghost small">锁定账本</button>
-        </div>
         <details class="settings-card">
           <summary>每月重复预算</summary>
           <p class="muted">首次设置从当月生效，之后修改额度只影响未来月份。结转从开启月份开始计算。</p>

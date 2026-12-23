@@ -24,9 +24,14 @@ function exerciseLedger() {
     reads.push(path);
     const data = {
       '/api/status': {authenticated: true},
-      '/api/dashboard': {month: '2026-08', confirmedExpenseMinor: 2450, transactionCount: 1,
-        pendingCount: items.length, trend: [0, 850, 3100, 1100, 900, 2450].map((expenseMinor, i) =>
-          ({month: '2026-0' + (i + 3), expenseMinor, transactionCount: i})), byCategory: [{category:'餐饮',amountMinor:2450}]},
+      '/api/dashboard': {month: '2026-12', confirmedExpenseMinor: 122860, transactionCount: 38,
+        totalBudgetMinor: 180000, remainingMinor: 57140, projectedMonthEndRemainingMinor: 57140,
+        pendingCount: items.length, trend: [75200, 98000, 86500, 146300, 132400, 122860].map((expenseMinor, i) =>
+          ({month: '2026-' + String(i + 7).padStart(2, '0'), expenseMinor, totalBudgetMinor: 180000})),
+        byCategory: ['餐饮', '购物', '交通', '其他'].map((category, i) => ({
+          category, amountMinor: [52680,34820,19600,15760][i],
+          merchants: [{merchant: 'Market', transactionCount: 1, amountMinor: 1250}]
+        }))},
       '/api/categories': [{id:1,name:'餐饮'}], '/api/budgets': {},
       '/api/scheduled-bills': [], '/api/scheduled-bill-suggestions': [],
       '/api/pending': {items:items.slice(0,2),nextCursor:items.length>2?'more':null},
@@ -41,6 +46,14 @@ function exerciseLedger() {
     try {
       await settle();
       const screen = location.hash.slice(1);
+      if (!screen) {
+        assert(document.querySelector('#average-expense')?.textContent === 'A$32.33', 'Average expense');
+        assert(document.querySelector('#budget-remaining').textContent === 'A$571.40', 'Remaining budget');
+        assert(document.querySelector('#month-change').textContent.includes('7.2%'), 'Monthly change');
+        assert(document.querySelector('.share').textContent === '43%', 'Category share');
+        assert(document.querySelectorAll('.trend-column').length === 6, 'Six month chart');
+        assert(getComputedStyle(document.querySelector('.tabs')).position === 'fixed', 'Bottom navigation');
+      }
       document.querySelector('[data-tab="' + (screen || 'pending') + '"]').click();
       await settle();
       if (screen) return;

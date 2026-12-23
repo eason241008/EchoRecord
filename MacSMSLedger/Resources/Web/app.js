@@ -7,7 +7,8 @@ const state = {
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 
-const money = (minor) => new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD' }).format(minor / 100);
+const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'AUD' });
+const money = minor => currency.format(minor / 100);
 const ledgerTimeZone = 'Australia/Sydney';
 const displayDate = (value) => new Intl.DateTimeFormat('zh-CN', {
   timeZone: ledgerTimeZone, year: 'numeric', month: 'short', day: 'numeric'
@@ -84,7 +85,18 @@ function toast(message) {
 }
 
 function showPanel(tab) {
-  $$('[data-tab]').forEach(button => button.classList.toggle('active', button.dataset.tab === tab));
+  const titles = { dashboard: '支出概览', pending: '待确认交易', transactions: '交易流水', settings: '更多' };
+  $('#page-title').textContent = titles[tab];
+  $('#dashboard-month-select').hidden = tab !== 'dashboard';
+  $('[data-tab="settings"]').hidden = tab === 'settings';
+  $('#logout-button').classList.toggle('hidden', tab !== 'settings');
+  $$('.tabs button').forEach(button => {
+    const selected = button.dataset.tab === tab;
+    button.classList.toggle('active', selected);
+    if (selected) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  });
+  window.scrollTo(0, 0);
   $$('.panel').forEach(panel => panel.classList.toggle('active', panel.id === tab));
 }
 
@@ -128,10 +140,14 @@ async function loadDashboard() {
 function renderDashboard(data) {
   const monthSelect = $('#dashboard-month-select');
   monthSelect.innerHTML = (data.availableMonths || [data.month]).map(month =>
-    `<option value="${escapeHTML(month)}" ${month === data.month ? 'selected' : ''}>${escapeHTML(month)}</option>`
+    `<option value="${escapeHTML(month)}" ${month === data.month ? 'selected' : ''}>${escapeHTML(month.replace('-', ' 年 '))} 月</option>`
   ).join('');
   $('#dashboard-total').textContent = money(data.confirmedExpenseMinor);
   $('#dashboard-count').textContent = data.transactionCount;
+  $('#average-expense').textContent = data.transactionCount
+    ? money(Math.round(data.confirmedExpenseMinor / data.transactionCount)) : '—';
+  $('#budget-remaining').textContent = data.remainingMinor == null ? '未设置' : money(data.remainingMinor);
+  $('#budget-remaining').classList.toggle('danger', data.remainingMinor < 0);
   const badge = $('#pending-badge');
   badge.textContent = data.pendingCount;
   badge.classList.toggle('hidden', data.pendingCount === 0);
@@ -141,7 +157,7 @@ function renderDashboard(data) {
   overall.classList.toggle('hidden', data.totalBudgetMinor == null);
   if (data.totalBudgetMinor != null) {
     const percentage = data.totalBudgetMinor > 0 ? data.confirmedExpenseMinor / data.totalBudgetMinor * 100 : 0;
-    $('#budget-summary').textContent = `${money(data.confirmedExpenseMinor)} / ${money(data.totalBudgetMinor)} · 剩余 ${money(data.remainingMinor)}`;
+    $('#budget-summary').textContent = `${money(data.confirmedExpenseMinor)} / ${money(data.totalBudgetMinor)}`;
     $('#budget-progress').style.width = `${Math.min(100, percentage)}%`;
     $('#budget-progress').classList.toggle('over', percentage > 100);
   }
@@ -150,7 +166,7 @@ function renderDashboard(data) {
   const transferNeededMinor = (data.byCategory || []).reduce((sum, item) => sum + Math.max(0, -(item.remainingMinor ?? 0)), 0);
   const projectedRemainingMinor = data.projectedMonthEndRemainingMinor;
   const forecast = $('#forecast-summary');
-  forecast.classList.toggle('hidden', data.totalBudgetMinor == null && remainingBills.length === 0);
+  forecast.classList.toggle('hidden', !remainingBills.length && !transferNeededMinor);
   $('#remaining-bills-total').textContent = money(data.scheduledRemainingMinor || 0);
   $('#remaining-bills-count').textContent = `${remainingBills.length} 笔`;
   $('#projected-balance').textContent = projectedRemainingMinor == null ? '未设置总预算' : money(projectedRemainingMinor);
@@ -164,26 +180,26 @@ function renderDashboard(data) {
     root.textContent = '暂无已确认支出';
   } else {
     root.className = 'category-list';
-    const max = Math.max(1, ...data.byCategory.map(x => x.availableMinor || x.budgetMinor || x.amountMinor));
     root.innerHTML = data.byCategory.map(item => {
-      const availableMinor = item.availableMinor ?? (item.budgetMinor == null ? null : item.budgetMinor + (item.rolloverMinor || 0));
-      const remainingMinor = item.remainingMinor ?? (availableMinor == null ? null : availableMinor - item.amountMinor);
-      const denominator = Math.max(1, availableMinor ?? item.budgetMinor ?? max);
-      const percentage = item.amountMinor / denominator * 100;
-      const detail = item.budgetMinor == null
-        ? money(item.amountMinor)
-        : `${money(item.amountMinor)} / 可用 ${money(availableMinor)} · 剩余 ${money(remainingMinor)}`;
-      const carry = item.budgetMinor == null ? '' : `<div class="budget-detail">本月预算 ${money(item.budgetMinor)} · 上月结转 ${money(item.rolloverMinor || 0)}</div>`;
+      const percentage = data.confirmedExpenseMinor > 0 ? item.amountMinor / data.confirmedExpenseMinor * 100 : 0;
+      const remainingMinor = item.remainingMinor;
+      const budget = item.budgetMinor == null ? '' : `<div class="budget-detail">
+        月预算 ${money(item.budgetMinor)} · 上月结转 ${money(item.rolloverMinor || 0)} · 可用 ${money(item.availableMinor)} · 剩余 ${money(remainingMinor)}
+        <div class="progress-track"><div class="progress-fill ${remainingMinor < 0 ? 'over' : ''}" style="width:${item.availableMinor > 0 ? Math.min(100, item.amountMinor / item.availableMinor * 100) : 100}%"></div></div>
+      </div>`;
       const goal = item.goal == null ? '' : `<div class="goal-detail">预算目标 ${money(item.goal.targetMinor)}${item.goal.targetMonth ? `（${escapeHTML(item.goal.targetMonth)} 前）` : ''} · 已规划 ${money(item.goal.plannedMinor)} · 尚需 ${money(item.goal.remainingMinor)}${item.goal.suggestedMonthlyMinor == null ? '' : ` · 建议每月 ${money(item.goal.suggestedMonthlyMinor)}`}</div>`;
       const overspendMinor = Math.max(0, -(remainingMinor ?? 0));
-      const transfer = overspendMinor > 0 ? `<div class="overspend-detail">需调拨 ${money(overspendMinor)}</div>` : '';
+      const transfer = overspendMinor > 0 ? `<span class="overspend-detail">需调拨 ${money(overspendMinor)}</span>` : '';
       const merchants = (item.merchants || []).map(merchant => `
         <div class="merchant-total"><span>${escapeHTML(merchant.merchant)} <small>${merchant.transactionCount} 笔</small></span><strong>${money(merchant.amountMinor)}</strong></div>`
       ).join('');
-      return `<div class="category-row"><strong>${escapeHTML(item.category)}</strong><span>${detail}</span>
-        <div class="progress-track"><div class="progress-fill ${percentage > 100 ? 'over' : ''}" style="width:${Math.min(100, Math.max(3, percentage))}%"></div></div>
-        ${carry}${goal}${transfer}
-        ${merchants ? `<div class="merchant-breakdown">${merchants}</div>` : ''}</div>`;
+      const title = `<strong>${escapeHTML(item.category)}</strong>
+        <span>${money(item.amountMinor)} <span class="share">${Math.round(percentage)}%</span></span>
+        <span class="progress-track"><span class="progress-fill" style="width:${percentage}%"></span></span>`;
+      const details = budget + goal + (merchants ? `<div class="merchant-breakdown">${merchants}</div>` : '');
+      return details
+        ? `<details class="category-row"><summary>${title}${transfer}</summary>${details}</details>`
+        : `<div class="category-row">${title}</div>`;
     }).join('');
   }
 
@@ -194,15 +210,21 @@ function renderDashboard(data) {
 
   const trend = data.trend || [];
   $('#spending-trend').classList.toggle('hidden', !trend.length);
+  const previous = trend.at(-2)?.expenseMinor;
+  const change = previous > 0 ? (data.confirmedExpenseMinor - previous) / previous * 100 : null;
+  const comparison = $('#month-change');
+  comparison.textContent = change == null ? '' : change === 0 ? '与上月持平'
+    : `较上月 ${change > 0 ? '↑' : '↓'} ${Math.abs(change).toFixed(1)}%`;
+  comparison.classList.toggle('decreased', change < 0);
   const maxTrend = Math.max(1, ...trend.map(x => Math.max(x.expenseMinor, x.totalBudgetMinor || 0)));
   $('#monthly-trend').innerHTML = trend.map(item => `
-    <div class="trend-column" title="${escapeHTML(item.month)}：${money(item.expenseMinor)}，${item.transactionCount} 笔">
-      <div class="trend-bar-wrap">
-        ${item.totalBudgetMinor == null ? '' : `<div class="trend-budget-marker" title="月预算 ${money(item.totalBudgetMinor)}" style="bottom:${Math.min(100, item.totalBudgetMinor / maxTrend * 100)}%"></div>`}
-        <div class="trend-bar" style="height:${Math.max(3, item.expenseMinor / maxTrend * 100)}%"></div>
-      </div>
-      <span class="trend-value">${money(item.expenseMinor)}</span><strong>${escapeHTML(item.month.slice(5))}月</strong>
-    </div>`).join('');
+    <button class="trend-column" type="button" title="${escapeHTML(item.month)} · ${money(item.expenseMinor)} · ${item.transactionCount} 笔${item.totalBudgetMinor == null ? '' : ' · 预算 ' + money(item.totalBudgetMinor)}">
+      <span class="trend-bar-wrap">
+        ${item.totalBudgetMinor == null ? '' : `<span class="trend-budget-marker" title="月预算 ${money(item.totalBudgetMinor)}" style="bottom:${Math.min(100, item.totalBudgetMinor / maxTrend * 100)}%"></span>`}
+        <span class="trend-bar" style="height:${item.expenseMinor / maxTrend * 100}%"></span>
+      </span>
+      <span class="sr-only">${money(item.expenseMinor)}</span><strong>${Number(item.month.slice(5))}月</strong>
+    </button>`).join('');
 }
 
 function categoryOptions(selected) {
@@ -515,6 +537,10 @@ function bindEvents() {
     }
   });
   $('#dashboard-month-select').addEventListener('change', loadDashboard);
+  $('#monthly-trend').addEventListener('click', event => {
+    const column = event.target.closest('.trend-column');
+    if (column) toast(column.title);
+  });
   $('#add-button').addEventListener('click', () => openTransactionDialog());
   $('#dialog-close').addEventListener('click', () => $('#transaction-dialog').close());
   $('#transaction-form').addEventListener('submit', saveTransaction);
