@@ -74,24 +74,18 @@ final class LedgerEnhancementTests: XCTestCase {
         await store.close()
     }
 
-    func testBudgetsDashboardAndSixMonthTrend() async throws {
+    func testDashboardAndSixMonthTrend() async throws {
         let (store, directory) = try makeStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let availableCategories = try await store.categories()
         let dining = try XCTUnwrap(availableCategories.first { $0.name == "餐饮" })
-        try await store.replaceBudgets(
-            monthlyTotalMinor: 10_000,
-            categoryLimits: [.init(categoryID: dining.id, monthlyLimitMinor: 4_000)],
-            effectiveMonth: date(2026, 8, 1)
-        )
         _ = try await store.addManual(merchant: "A", amountMinor: 2_500, purchasedAt: date(2026, 8, 2), categoryID: dining.id, note: nil)
         _ = try await store.addManual(merchant: "B", amountMinor: 1_000, purchasedAt: date(2026, 6, 2), categoryID: nil, note: nil)
 
         let dashboard = try await store.dashboard(for: date(2026, 8, 15))
         XCTAssertEqual(dashboard.confirmedExpenseMinor, 2_500)
-        XCTAssertEqual(dashboard.totalBudgetMinor, 10_000)
-        XCTAssertEqual(dashboard.remainingMinor, 7_500)
-        XCTAssertEqual(dashboard.byCategory.first { $0.categoryID == dining.id }?.remainingMinor, 1_500)
+        XCTAssertEqual(dashboard.transactionCount, 1)
+        XCTAssertEqual(dashboard.byCategory.first?.amountMinor, 2_500)
         XCTAssertEqual(dashboard.availableMonths, ["2026-08", "2026-07", "2026-06"])
         let diningMerchants = try XCTUnwrap(dashboard.byCategory.first { $0.categoryID == dining.id }?.merchants)
         XCTAssertEqual(diningMerchants, [.init(merchant: "A", amountMinor: 2_500, transactionCount: 1)])
@@ -123,7 +117,6 @@ final class LedgerEnhancementTests: XCTestCase {
             createRule: true,
             rememberMerchant: true
         )
-        try await source.replaceBudgets(monthlyTotalMinor: 20_000, categoryLimits: [.init(categoryID: dining.id, monthlyLimitMinor: 5_000)])
         let backup = try await source.exportBackup(appVersion: "test")
 
         _ = try await destination.addManual(merchant: "应被替换", amountMinor: 100, purchasedAt: Date(), categoryID: nil, note: nil)
@@ -137,9 +130,7 @@ final class LedgerEnhancementTests: XCTestCase {
         let pendingAfterRestore = try await destination.transactions(state: .pending)
         XCTAssertEqual(pendingAfterRestore.first?.merchantNormalized, "McDonald's")
         let restoredCursor = try await destination.lastScannedRowID()
-        let restoredBudget = try await destination.budgetConfiguration()
         XCTAssertEqual(restoredCursor, 10)
-        XCTAssertEqual(restoredBudget.monthlyTotalMinor, 20_000)
         do {
             _ = try await destination.importBatch([], advancingCursorTo: 11, expectedRevision: stale.revision)
             XCTFail("恢复前的 revision 应失效")

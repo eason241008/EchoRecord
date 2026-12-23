@@ -53,24 +53,14 @@
           <div class="section-heading"><h2>近六个月支出</h2><span id="month-change"></span></div>
           <div id="monthly-trend" class="trend-chart" aria-label="近六个月支出"></div>
         </div>
-        <div class="summary-grid metrics">
-          <div class="summary-card"><span>剩余预算</span><strong id="budget-remaining">未设置</strong></div>
+        <div class="metrics">
+          <div class="summary-card"><span>上月支出</span><strong id="previous-expense">—</strong></div>
           <div class="summary-card"><span>平均每笔</span><strong id="average-expense">—</strong></div>
         </div>
         <div class="section-heading"><h2>分类支出</h2><span>金额 / 占比</span></div>
         <div id="category-breakdown" class="category-list empty-state">暂无已确认支出</div>
-        <div id="overall-budget" class="budget-card hidden">
-          <div class="budget-heading"><span>每月总预算</span><strong id="budget-summary"></strong></div>
-          <div class="progress-track large"><div id="budget-progress" class="progress-fill"></div></div>
-        </div>
-        <p class="budget-disclaimer hidden" id="budget-notice">预算计划用于安排支出，不代表银行账户中的真实余额。</p>
-        <div id="forecast-summary" class="summary-grid hidden">
-          <div class="summary-card"><span>待付固定账单</span><strong id="remaining-bills-total">A$0.00</strong><small id="remaining-bills-count">0 笔</small></div>
-          <div class="summary-card"><span>预计月底可用</span><strong id="projected-balance">A$0.00</strong><small>已扣除未支付固定账单</small></div>
-          <div class="summary-card"><span>需要调拨</span><strong id="transfer-needed">A$0.00</strong><small>当前超支分类合计</small></div>
-        </div>
         <div id="upcoming" class="hidden">
-          <div class="section-heading"><h2>待付固定账单</h2></div>
+          <div class="section-heading"><h2>待付固定账单</h2><span id="remaining-bills-total"></span></div>
           <div id="dashboard-scheduled-bills" class="compact-list"></div>
         </div>
       </section>
@@ -96,19 +86,6 @@
       </section>
 
       <section id="settings" class="panel">
-        <details class="settings-card">
-          <summary>每月重复预算</summary>
-          <p class="muted">首次设置从当月生效，之后修改额度只影响未来月份。结转从开启月份开始计算。</p>
-          <p class="muted budget-disclaimer">预算目标与可用额度都是计划数字，不是银行账户余额。</p>
-          <form id="budget-form" hidden>
-            <label for="monthly-budget">总预算（AUD，留空即关闭）</label>
-            <input id="monthly-budget" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="例如 2500.00">
-            <div class="budget-field-head" aria-hidden="true"><span>分类 / 每月金额</span><span>结转</span><span>目标金额 / 截止月</span></div>
-            <div id="category-budget-fields" class="budget-fields"></div>
-            <p id="budget-error" class="error" role="alert"></p>
-            <button type="submit" class="primary compact">保存预算</button>
-          </form>
-        </details>
         <details class="settings-card">
           <summary>固定账单与订阅</summary>
           <button id="add-bill-button" class="ghost small" type="button">+ 添加固定账单</button>

@@ -25,14 +25,17 @@ function exerciseLedger() {
     const data = {
       '/api/status': {authenticated: true},
       '/api/dashboard': {month: '2026-12', confirmedExpenseMinor: 122860, transactionCount: 38,
-        totalBudgetMinor: 180000, remainingMinor: 57140, projectedMonthEndRemainingMinor: 57140,
+        scheduledRemainingMinor: 4500, scheduledOccurrences: [
+          {merchantName:'宽带', expectedAmountMinor:4500, dueDate:'2026-12-28', isPaid:false},
+          {merchantName:'电话', expectedAmountMinor:2000, dueDate:'2026-12-05', isPaid:true}
+        ],
         pendingCount: items.length, trend: [75200, 98000, 86500, 146300, 132400, 122860].map((expenseMinor, i) =>
-          ({month: '2026-' + String(i + 7).padStart(2, '0'), expenseMinor, totalBudgetMinor: 180000})),
+          ({month: '2026-' + String(i + 7).padStart(2, '0'), expenseMinor, transactionCount: [23, 29, 30, 48, 41, 38][i]})),
         byCategory: ['餐饮', '购物', '交通', '其他'].map((category, i) => ({
           category, amountMinor: [52680,34820,19600,15760][i],
           merchants: [{merchant: 'Market', transactionCount: 1, amountMinor: 1250}]
         }))},
-      '/api/categories': [{id:1,name:'餐饮'}], '/api/budgets': {},
+      '/api/categories': [{id:1,name:'餐饮'}],
       '/api/scheduled-bills': [], '/api/scheduled-bill-suggestions': [],
       '/api/pending': {items:items.slice(0,2),nextCursor:items.length>2?'more':null},
       '/api/transactions': {items:[]}
@@ -48,10 +51,24 @@ function exerciseLedger() {
       const screen = location.hash.slice(1);
       if (!screen) {
         assert(document.querySelector('#average-expense')?.textContent === 'A$32.33', 'Average expense');
-        assert(document.querySelector('#budget-remaining').textContent === 'A$571.40', 'Remaining budget');
+        assert(document.querySelector('#previous-expense')?.textContent === 'A$1,324.00', 'Previous month expense');
+        assert(!document.querySelector('main').textContent.includes('预算'), 'Budget still visible');
+        const upcoming = document.querySelector('#upcoming');
+        assert(upcoming.offsetHeight && upcoming.textContent.includes('1 笔 · A$45.00'), 'Unpaid bill total');
+        assert(upcoming.textContent.includes('宽带') && !upcoming.textContent.includes('电话'), 'Paid bill shown');
         assert(document.querySelector('#month-change').textContent.includes('7.2%'), 'Monthly change');
         assert(document.querySelector('.share').textContent === '43%', 'Category share');
         assert(document.querySelectorAll('.trend-column').length === 6, 'Six month chart');
+        document.querySelector('.trend-column').click();
+        assert(document.querySelector('#toast').textContent.includes('A$752.00'), 'Trend amount');
+        document.querySelector('.category-row summary').click();
+        assert(document.querySelector('.merchant-total').offsetHeight > 0, 'Merchant details');
+        renderDashboard({month: '2026-12', confirmedExpenseMinor: 0, transactionCount: 0, pendingCount: items.length,
+          byCategory: [], trend: [{month:'2026-11', expenseMinor:0}, {month:'2026-12', expenseMinor:0}]});
+        assert(document.querySelector('#average-expense').textContent === '—', 'Empty month');
+        assert(!document.querySelector('#month-change').textContent, 'Zero denominator');
+        assert(document.querySelector('#previous-expense').textContent === 'A$0.00', 'Zero previous expense');
+        assert(!upcoming.offsetHeight, 'Empty scheduled bills');
         assert(getComputedStyle(document.querySelector('.tabs')).position === 'fixed', 'Bottom navigation');
       }
       document.querySelector('[data-tab="' + (screen || 'pending') + '"]').click();
@@ -84,7 +101,11 @@ function exerciseLedger() {
       document.querySelector('#transaction-dialog').close();
       document.querySelector('[data-tab="settings"]').click();
       await settle();
-      assert(!document.querySelector('#budget-form').hidden && document.querySelector('#restore-button'), 'Settings missing');
+      assert(!reads.includes('/api/budgets') && !document.querySelector('#budget-form'), 'Budget settings still active');
+      assert(reads.includes('/api/scheduled-bills') && document.querySelector('#restore-button'), 'Settings missing');
+      document.querySelector('#add-bill-button').click();
+      assert(document.querySelector('#scheduled-bill-dialog').open, 'Cannot add scheduled bill');
+      document.querySelector('#scheduled-bill-dialog').close();
       document.querySelector('[data-tab="pending"]').click();
       await settle();
       assert(input().value === '蔬果店', 'Tab switch lost draft');

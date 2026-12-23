@@ -58,57 +58,7 @@ struct LedgerCategory: Codable, Identifiable, Sendable {
     let color: String
 }
 
-struct CategoryBudgetInput: Codable, Equatable, Sendable {
-    let categoryID: Int64
-    let monthlyMinor: Int64
-    let rolloverEnabled: Bool
-    let goalMinor: Int64?
-    let goalMonth: String?
-
-    var monthlyLimitMinor: Int64 { monthlyMinor }
-
-    init(
-        categoryID: Int64,
-        monthlyMinor: Int64,
-        rolloverEnabled: Bool = false,
-        goalMinor: Int64? = nil,
-        goalMonth: String? = nil
-    ) {
-        self.categoryID = categoryID
-        self.monthlyMinor = monthlyMinor
-        self.rolloverEnabled = rolloverEnabled
-        self.goalMinor = goalMinor
-        self.goalMonth = goalMonth
-    }
-
-    init(categoryID: Int64, monthlyLimitMinor: Int64) {
-        self.init(categoryID: categoryID, monthlyMinor: monthlyLimitMinor)
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case categoryID, monthlyMinor, monthlyLimitMinor, rolloverEnabled, goalMinor, goalMonth
-    }
-
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        categoryID = try values.decode(Int64.self, forKey: .categoryID)
-        monthlyMinor = try values.decodeIfPresent(Int64.self, forKey: .monthlyMinor)
-            ?? values.decode(Int64.self, forKey: .monthlyLimitMinor)
-        rolloverEnabled = try values.decodeIfPresent(Bool.self, forKey: .rolloverEnabled) ?? false
-        goalMinor = try values.decodeIfPresent(Int64.self, forKey: .goalMinor)
-        goalMonth = try values.decodeIfPresent(String.self, forKey: .goalMonth)
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var values = encoder.container(keyedBy: CodingKeys.self)
-        try values.encode(categoryID, forKey: .categoryID)
-        try values.encode(monthlyMinor, forKey: .monthlyMinor)
-        try values.encode(rolloverEnabled, forKey: .rolloverEnabled)
-        try values.encodeIfPresent(goalMinor, forKey: .goalMinor)
-        try values.encodeIfPresent(goalMonth, forKey: .goalMonth)
-    }
-}
-
+/// Kept only for round-tripping budgets in existing databases and v1/v2 backups.
 struct CategoryBudget: Codable, Equatable, Sendable {
     let categoryID: Int64
     let categoryName: String
@@ -118,8 +68,6 @@ struct CategoryBudget: Codable, Equatable, Sendable {
     let goalMinor: Int64?
     let goalMonth: String?
     let goalStartMonth: String?
-
-    var monthlyLimitMinor: Int64 { monthlyMinor }
 
     init(
         categoryID: Int64,
@@ -139,10 +87,6 @@ struct CategoryBudget: Codable, Equatable, Sendable {
         self.goalMinor = goalMinor
         self.goalMonth = goalMonth
         self.goalStartMonth = goalStartMonth
-    }
-
-    init(categoryID: Int64, categoryName: String, monthlyLimitMinor: Int64) {
-        self.init(categoryID: categoryID, categoryName: categoryName, monthlyMinor: monthlyLimitMinor)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -187,10 +131,7 @@ struct DashboardSummary: Codable, Sendable {
     let confirmedExpenseMinor: Int64
     let pendingCount: Int
     let transactionCount: Int
-    let totalBudgetMinor: Int64?
-    let remainingMinor: Int64?
     let scheduledRemainingMinor: Int64
-    let projectedMonthEndRemainingMinor: Int64?
     let byCategory: [CategoryTotal]
     let scheduledOccurrences: [ScheduledBillOccurrence]
     let trend: [MonthlyTrendPoint]
@@ -200,20 +141,7 @@ struct CategoryTotal: Codable, Sendable {
     let categoryID: Int64?
     let category: String
     let amountMinor: Int64
-    let budgetMinor: Int64?
-    let rolloverMinor: Int64
-    let availableMinor: Int64?
-    let remainingMinor: Int64?
-    let goal: BudgetGoalProgress?
     let merchants: [MerchantTotal]
-}
-
-struct BudgetGoalProgress: Codable, Equatable, Sendable {
-    let targetMinor: Int64
-    let targetMonth: String?
-    let plannedMinor: Int64
-    let remainingMinor: Int64
-    let suggestedMonthlyMinor: Int64
 }
 
 enum ScheduledBillFrequency: String, Codable, CaseIterable, Sendable {
@@ -264,7 +192,6 @@ struct MonthlyTrendPoint: Codable, Equatable, Sendable {
     let month: String
     let expenseMinor: Int64
     let transactionCount: Int
-    let totalBudgetMinor: Int64?
 }
 
 struct ImportResult: Equatable, Sendable {

@@ -198,26 +198,6 @@ actor WebServerController {
             await paginatedResponse(request: request, state: .confirmed, store: store, authentication: authentication)
         }
 
-        router.get("/api/budgets") { request, _ -> Response in
-            guard await isAuthenticated(request, using: authentication) else { return unauthorizedResponse() }
-            do { return jsonResponse(try await store.budgetConfiguration()) }
-            catch { return errorResponse(error.localizedDescription) }
-        }
-
-        router.put("/api/budgets") { request, context -> Response in
-            guard await isAuthenticated(request, using: authentication) else { return unauthorizedResponse() }
-            do {
-                let input = try await request.decode(as: BudgetUpdateRequest.self, context: context)
-                try await store.replaceBudgets(
-                    monthlyTotalMinor: input.monthlyTotalMinor,
-                    categoryLimits: input.categories
-                )
-                return jsonResponse(try await store.budgetConfiguration())
-            } catch {
-                return errorResponse(error.localizedDescription, status: .badRequest)
-            }
-        }
-
         router.get("/api/scheduled-bills") { request, _ -> Response in
             guard await isAuthenticated(request, using: authentication) else { return unauthorizedResponse() }
             do { return jsonResponse(try await store.scheduledBills()) }

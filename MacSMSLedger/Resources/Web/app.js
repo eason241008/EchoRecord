@@ -1,5 +1,5 @@
 const state = {
-  categories: [], budgets: null,
+  categories: [],
   pendingCursor: null,
   transactions: [], transactionCursor: null,
   scheduledBills: [], billSuggestions: []
@@ -59,8 +59,6 @@ function showLogin() {
   $$('dialog[open]').forEach(dialog => dialog.close());
   $('#pending-list').replaceChildren();
   $('#backup-file').value = '';
-  state.budgets = null;
-  $('#budget-form').hidden = true;
   $$('#settings details').forEach(details => details.open = false);
   $('#app-view').classList.add('hidden');
   $('#login-view').classList.remove('hidden');
@@ -106,14 +104,7 @@ async function selectPanel(tab) {
     if (tab === 'dashboard') await loadDashboard();
     if (tab === 'pending') await loadPending(true);
     if (tab === 'transactions') await loadTransactions(true);
-    if (tab === 'settings') {
-      if (!state.budgets) {
-        state.budgets = await api('/api/budgets');
-        renderBudgetForm();
-        $('#budget-form').hidden = false;
-      }
-      await loadBills();
-    }
+    if (tab === 'settings') await loadBills();
   } catch (error) { toast(error.message); }
 }
 
@@ -146,33 +137,9 @@ function renderDashboard(data) {
   $('#dashboard-count').textContent = data.transactionCount;
   $('#average-expense').textContent = data.transactionCount
     ? money(Math.round(data.confirmedExpenseMinor / data.transactionCount)) : '—';
-  $('#budget-remaining').textContent = data.remainingMinor == null ? '未设置' : money(data.remainingMinor);
-  $('#budget-remaining').classList.toggle('danger', data.remainingMinor < 0);
   const badge = $('#pending-badge');
   badge.textContent = data.pendingCount;
   badge.classList.toggle('hidden', data.pendingCount === 0);
-
-  $('#budget-notice').classList.toggle('hidden', data.totalBudgetMinor == null && !data.byCategory.some(item => item.budgetMinor != null));
-  const overall = $('#overall-budget');
-  overall.classList.toggle('hidden', data.totalBudgetMinor == null);
-  if (data.totalBudgetMinor != null) {
-    const percentage = data.totalBudgetMinor > 0 ? data.confirmedExpenseMinor / data.totalBudgetMinor * 100 : 0;
-    $('#budget-summary').textContent = `${money(data.confirmedExpenseMinor)} / ${money(data.totalBudgetMinor)}`;
-    $('#budget-progress').style.width = `${Math.min(100, percentage)}%`;
-    $('#budget-progress').classList.toggle('over', percentage > 100);
-  }
-
-  const remainingBills = (data.scheduledOccurrences || []).filter(bill => !bill.isPaid);
-  const transferNeededMinor = (data.byCategory || []).reduce((sum, item) => sum + Math.max(0, -(item.remainingMinor ?? 0)), 0);
-  const projectedRemainingMinor = data.projectedMonthEndRemainingMinor;
-  const forecast = $('#forecast-summary');
-  forecast.classList.toggle('hidden', !remainingBills.length && !transferNeededMinor);
-  $('#remaining-bills-total').textContent = money(data.scheduledRemainingMinor || 0);
-  $('#remaining-bills-count').textContent = `${remainingBills.length} 笔`;
-  $('#projected-balance').textContent = projectedRemainingMinor == null ? '未设置总预算' : money(projectedRemainingMinor);
-  $('#projected-balance').classList.toggle('danger', projectedRemainingMinor != null && projectedRemainingMinor < 0);
-  $('#transfer-needed').textContent = money(transferNeededMinor);
-  $('#transfer-needed').classList.toggle('danger', transferNeededMinor > 0);
 
   const root = $('#category-breakdown');
   if (!data.byCategory.length) {
@@ -182,27 +149,20 @@ function renderDashboard(data) {
     root.className = 'category-list';
     root.innerHTML = data.byCategory.map(item => {
       const percentage = data.confirmedExpenseMinor > 0 ? item.amountMinor / data.confirmedExpenseMinor * 100 : 0;
-      const remainingMinor = item.remainingMinor;
-      const budget = item.budgetMinor == null ? '' : `<div class="budget-detail">
-        月预算 ${money(item.budgetMinor)} · 上月结转 ${money(item.rolloverMinor || 0)} · 可用 ${money(item.availableMinor)} · 剩余 ${money(remainingMinor)}
-        <div class="progress-track"><div class="progress-fill ${remainingMinor < 0 ? 'over' : ''}" style="width:${item.availableMinor > 0 ? Math.min(100, item.amountMinor / item.availableMinor * 100) : 100}%"></div></div>
-      </div>`;
-      const goal = item.goal == null ? '' : `<div class="goal-detail">预算目标 ${money(item.goal.targetMinor)}${item.goal.targetMonth ? `（${escapeHTML(item.goal.targetMonth)} 前）` : ''} · 已规划 ${money(item.goal.plannedMinor)} · 尚需 ${money(item.goal.remainingMinor)}${item.goal.suggestedMonthlyMinor == null ? '' : ` · 建议每月 ${money(item.goal.suggestedMonthlyMinor)}`}</div>`;
-      const overspendMinor = Math.max(0, -(remainingMinor ?? 0));
-      const transfer = overspendMinor > 0 ? `<span class="overspend-detail">需调拨 ${money(overspendMinor)}</span>` : '';
       const merchants = (item.merchants || []).map(merchant => `
         <div class="merchant-total"><span>${escapeHTML(merchant.merchant)} <small>${merchant.transactionCount} 笔</small></span><strong>${money(merchant.amountMinor)}</strong></div>`
       ).join('');
       const title = `<strong>${escapeHTML(item.category)}</strong>
         <span>${money(item.amountMinor)} <span class="share">${Math.round(percentage)}%</span></span>
         <span class="progress-track"><span class="progress-fill" style="width:${percentage}%"></span></span>`;
-      const details = budget + goal + (merchants ? `<div class="merchant-breakdown">${merchants}</div>` : '');
-      return details
-        ? `<details class="category-row"><summary>${title}${transfer}</summary>${details}</details>`
+      return merchants
+        ? `<details class="category-row"><summary>${title}</summary><div class="merchant-breakdown">${merchants}</div></details>`
         : `<div class="category-row">${title}</div>`;
     }).join('');
   }
 
+  const remainingBills = (data.scheduledOccurrences || []).filter(bill => !bill.isPaid);
+  $('#remaining-bills-total').textContent = `${remainingBills.length} 笔 · ${money(data.scheduledRemainingMinor || 0)}`;
   $('#upcoming').classList.toggle('hidden', !remainingBills.length);
   $('#dashboard-scheduled-bills').innerHTML = remainingBills.map(bill => `<div class="compact-card compact-card-heading">
     <div><h4>${escapeHTML(bill.merchantName)}</h4><div class="compact-meta">预计 ${escapeHTML(bill.dueDate)}</div></div>
@@ -211,16 +171,16 @@ function renderDashboard(data) {
   const trend = data.trend || [];
   $('#spending-trend').classList.toggle('hidden', !trend.length);
   const previous = trend.at(-2)?.expenseMinor;
+  $('#previous-expense').textContent = previous == null ? '—' : money(previous);
   const change = previous > 0 ? (data.confirmedExpenseMinor - previous) / previous * 100 : null;
   const comparison = $('#month-change');
   comparison.textContent = change == null ? '' : change === 0 ? '与上月持平'
     : `较上月 ${change > 0 ? '↑' : '↓'} ${Math.abs(change).toFixed(1)}%`;
   comparison.classList.toggle('decreased', change < 0);
-  const maxTrend = Math.max(1, ...trend.map(x => Math.max(x.expenseMinor, x.totalBudgetMinor || 0)));
+  const maxTrend = Math.max(1, ...trend.map(x => x.expenseMinor));
   $('#monthly-trend').innerHTML = trend.map(item => `
-    <button class="trend-column" type="button" title="${escapeHTML(item.month)} · ${money(item.expenseMinor)} · ${item.transactionCount} 笔${item.totalBudgetMinor == null ? '' : ' · 预算 ' + money(item.totalBudgetMinor)}">
+    <button class="trend-column" type="button" title="${escapeHTML(item.month)} · ${money(item.expenseMinor)} · ${item.transactionCount} 笔">
       <span class="trend-bar-wrap">
-        ${item.totalBudgetMinor == null ? '' : `<span class="trend-budget-marker" title="月预算 ${money(item.totalBudgetMinor)}" style="bottom:${Math.min(100, item.totalBudgetMinor / maxTrend * 100)}%"></span>`}
         <span class="trend-bar" style="height:${item.expenseMinor / maxTrend * 100}%"></span>
       </span>
       <span class="sr-only">${money(item.expenseMinor)}</span><strong>${Number(item.month.slice(5))}月</strong>
@@ -297,54 +257,6 @@ function renderTransactions(items) {
       ${item.note ? `<div class="transaction-meta">${escapeHTML(item.note)}</div>` : '<div></div>'}
       <div class="transaction-actions"><button class="ghost edit-button">编辑</button><button class="ghost danger delete-button">删除</button></div>
     </article>`).join('');
-}
-
-function renderBudgetForm() {
-  $('#monthly-budget').value = state.budgets?.monthlyTotalMinor == null ? '' : (state.budgets.monthlyTotalMinor / 100).toFixed(2);
-  const budgets = new Map((state.budgets?.categories || []).map(x => [String(x.categoryID), x]));
-  $('#category-budget-fields').innerHTML = state.categories.map(category => `
-    <div class="category-budget-row" data-category-id="${category.id}">
-      <label><span class="category-name">${escapeHTML(category.name)}</span>
-      <input class="category-budget" data-category-id="${category.id}" type="number" min="0.01" step="0.01" inputmode="decimal"
-        value="${minorInput(budgets.get(String(category.id))?.monthlyMinor ?? budgets.get(String(category.id))?.monthlyLimitMinor)}" placeholder="每月 AUD">
-      </label>
-      <label class="rollover-control" title="将本月剩余或超支结转到下月"><input class="category-rollover" type="checkbox" ${budgets.get(String(category.id))?.rolloverEnabled ? 'checked' : ''}> 结转</label>
-      <div class="goal-fields">
-        <label><span class="sr-only">${escapeHTML(category.name)}目标金额</span><input class="category-goal" type="number" min="0.01" step="0.01" inputmode="decimal" value="${minorInput(budgets.get(String(category.id))?.goalMinor)}" placeholder="目标 AUD"></label>
-        <label><span class="sr-only">${escapeHTML(category.name)}目标截止月</span><input class="category-goal-month" type="month" value="${escapeHTML(budgets.get(String(category.id))?.goalMonth || '')}" aria-label="${escapeHTML(category.name)}目标截止月"></label>
-      </div>
-    </div>`).join('');
-}
-
-async function saveBudgets(event) {
-  event.preventDefault();
-  const totalValue = $('#monthly-budget').value.trim();
-  const monthlyTotalMinor = parsedMinor(totalValue);
-  const categories = $$('.category-budget-row').map(row => ({
-    categoryID: Number(row.dataset.categoryId),
-    monthlyMinor: parsedMinor(row.querySelector('.category-budget').value),
-    rolloverEnabled: row.querySelector('.category-rollover').checked,
-    goalMinor: parsedMinor(row.querySelector('.category-goal').value),
-    goalMonth: row.querySelector('.category-goal-month').value || null
-  })).filter(item => item.monthlyMinor != null || item.rolloverEnabled || item.goalMinor != null || item.goalMonth != null);
-  if ((monthlyTotalMinor != null && (!Number.isSafeInteger(monthlyTotalMinor) || monthlyTotalMinor <= 0)) ||
-      categories.some(x => (x.monthlyMinor != null && (!Number.isSafeInteger(x.monthlyMinor) || x.monthlyMinor <= 0)) ||
-        (x.goalMinor != null && (!Number.isSafeInteger(x.goalMinor) || x.goalMinor <= 0)))) {
-    $('#budget-error').textContent = '预算必须是大于零的有效金额'; return;
-  }
-  if (categories.some(x => x.monthlyMinor == null)) {
-    $('#budget-error').textContent = '开启结转或目标前，请先填写该分类的每月预算'; return;
-  }
-  if (categories.some(x => x.goalMonth != null && x.goalMinor == null)) {
-    $('#budget-error').textContent = '设置目标截止月时也需要填写目标金额'; return;
-  }
-  try {
-    state.budgets = await api('/api/budgets', { method: 'PUT', body: JSON.stringify({ monthlyTotalMinor, categories }) });
-    $('#budget-error').textContent = '';
-    toast('预算已保存');
-    renderBudgetForm();
-    await loadDashboard();
-  } catch (error) { $('#budget-error').textContent = error.message; }
 }
 
 function scheduledBillPayload(root) {
@@ -544,7 +456,6 @@ function bindEvents() {
   $('#add-button').addEventListener('click', () => openTransactionDialog());
   $('#dialog-close').addEventListener('click', () => $('#transaction-dialog').close());
   $('#transaction-form').addEventListener('submit', saveTransaction);
-  $('#budget-form').addEventListener('submit', saveBudgets);
   $('#add-bill-button').addEventListener('click', () => openScheduledBillDialog());
   $('#scheduled-bill-dialog-close').addEventListener('click', () => $('#scheduled-bill-dialog').close());
   $('#scheduled-bill-form').addEventListener('submit', saveScheduledBill);

@@ -149,7 +149,7 @@ final class WebAPIIntegrationTests: XCTestCase {
         }
     }
 
-    func testBudgetValidationAndDashboardShape() async throws {
+    func testDashboardShowsActualSpendingAndBillsWithoutBudgetAPI() async throws {
         try await withTestServer { baseURL, store, authentication, _ in
             let categories = try await store.categories()
             let dining = try XCTUnwrap(categories.first { $0.name == "餐饮" })
@@ -157,14 +157,12 @@ final class WebAPIIntegrationTests: XCTestCase {
             calendar.timeZone = TimeZone(identifier: "Australia/Sydney")!
             let currentMonthStart = try XCTUnwrap(calendar.date(from: calendar.dateComponents([.year, .month], from: Date())))
             let previousMonthStart = try XCTUnwrap(calendar.date(byAdding: .month, value: -1, to: currentMonthStart))
-            let goalMonthStart = try XCTUnwrap(calendar.date(byAdding: .month, value: 4, to: currentMonthStart))
             func monthName(_ date: Date) -> String {
                 let components = calendar.dateComponents([.year, .month], from: date)
                 return String(format: "%04d-%02d", components.year!, components.month!)
             }
             let currentMonth = monthName(currentMonthStart)
             let previousMonth = monthName(previousMonthStart)
-            let goalMonth = monthName(goalMonthStart)
             _ = try await store.addManual(
                 merchant: "Previous month", amountMinor: 1_000,
                 purchasedAt: try XCTUnwrap(calendar.date(byAdding: .day, value: 9, to: previousMonthStart)),
@@ -173,45 +171,16 @@ final class WebAPIIntegrationTests: XCTestCase {
             _ = try await store.addManual(
                 merchant: "Current month", amountMinor: 2_000,
                 purchasedAt: try XCTUnwrap(calendar.date(byAdding: .day, value: 9, to: currentMonthStart)),
-                categoryID: nil, note: nil
+                categoryID: dining.id, note: nil
             )
             let cookie = try await self.login(baseURL: baseURL, authentication: authentication)
-            let invalid = try await Self.request(
+            let read = try await Self.request(baseURL: baseURL, path: "/api/budgets", cookie: cookie)
+            XCTAssertEqual(read.response.statusCode, 404)
+            let write = try await Self.request(
                 baseURL: baseURL, path: "/api/budgets", method: "PUT", cookie: cookie,
-                json: ["monthlyTotalMinor": 0, "categories": []]
+                json: ["monthlyTotalMinor": 250_000, "categories": []]
             )
-            XCTAssertEqual(invalid.response.statusCode, 400)
-            let valid = try await Self.request(
-                baseURL: baseURL, path: "/api/budgets", method: "PUT", cookie: cookie,
-                json: [
-                    "monthlyTotalMinor": 250_000,
-                    "categories": [[
-                        "categoryID": dining.id,
-                        "monthlyMinor": 50_000,
-                        "rolloverEnabled": true,
-                        "goalMinor": 120_000,
-                        "goalMonth": goalMonth
-                    ]]
-                ]
-            )
-            XCTAssertEqual(valid.response.statusCode, 200)
-            let configuration = try Self.decode(BudgetConfiguration.self, from: valid.data)
-            XCTAssertEqual(configuration.monthlyTotalMinor, 250_000)
-            XCTAssertEqual(configuration.categories.first?.monthlyMinor, 50_000)
-            XCTAssertEqual(configuration.categories.first?.rolloverEnabled, true)
-            XCTAssertEqual(configuration.categories.first?.goalMinor, 120_000)
-            XCTAssertEqual(configuration.categories.first?.goalMonth, goalMonth)
-            let invalidGoalMonth = try await Self.request(
-                baseURL: baseURL, path: "/api/budgets", method: "PUT", cookie: cookie,
-                json: [
-                    "monthlyTotalMinor": 250_000,
-                    "categories": [[
-                        "categoryID": dining.id, "monthlyMinor": 50_000,
-                        "rolloverEnabled": true, "goalMinor": 120_000, "goalMonth": "2025-13"
-                    ]]
-                ]
-            )
-            XCTAssertEqual(invalidGoalMonth.response.statusCode, 400)
+            XCTAssertEqual(write.response.statusCode, 404)
             _ = try await store.createScheduledBill(
                 merchantName: "Phone plan",
                 expectedAmountMinor: 3_500,
@@ -220,16 +189,18 @@ final class WebAPIIntegrationTests: XCTestCase {
             )
             let dashboardResult = try await Self.request(baseURL: baseURL, path: "/api/dashboard?month=\(currentMonth)", cookie: cookie)
             let dashboard = try Self.decode(DashboardSummary.self, from: dashboardResult.data)
-            XCTAssertEqual(dashboard.totalBudgetMinor, 250_000)
+            let json = String(decoding: dashboardResult.data, as: UTF8.self)
+            for field in ["totalBudgetMinor", "remainingMinor", "projectedMonthEndRemainingMinor",
+                          "budgetMinor", "rolloverMinor", "availableMinor", "goal"] {
+                XCTAssertFalse(json.contains("\"\(field)\""), field)
+            }
             XCTAssertEqual(dashboard.month, currentMonth)
             XCTAssertEqual(dashboard.confirmedExpenseMinor, 2_000)
             XCTAssertEqual(dashboard.scheduledRemainingMinor, 3_500)
-            XCTAssertEqual(dashboard.projectedMonthEndRemainingMinor, 244_500)
             XCTAssertEqual(dashboard.scheduledOccurrences.count, 1)
             let diningSummary = try XCTUnwrap(dashboard.byCategory.first { $0.categoryID == dining.id })
-            XCTAssertEqual(diningSummary.rolloverMinor, 0)
-            XCTAssertEqual(diningSummary.availableMinor, 50_000)
-            XCTAssertEqual(diningSummary.goal?.targetMinor, 120_000)
+            XCTAssertEqual(diningSummary.amountMinor, 2_000)
+            XCTAssertEqual(diningSummary.merchants.first?.merchant, "Current month")
             XCTAssertEqual(dashboard.availableMonths, [currentMonth, previousMonth])
             XCTAssertEqual(dashboard.trend.count, 6)
             let invalidMonth = try await Self.request(baseURL: baseURL, path: "/api/dashboard?month=2025-13", cookie: cookie)

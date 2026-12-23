@@ -2,116 +2,52 @@ import Foundation
 import XCTest
 @testable import MacSMSLedger
 
-final class BudgetPlanningTests: XCTestCase {
-    func testPositiveAndNegativeRolloverContinueFromEnableMonth() async throws {
-        let (store, directory) = try makeStore()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let categories = try await store.categories()
-        let category = try XCTUnwrap(categories.first)
-        let emptyDashboard = try await store.dashboard(for: date(2026, 8, 1))
-        XCTAssertNil(emptyDashboard.totalBudgetMinor)
-        try await store.replaceBudgets(
-            monthlyTotalMinor: 5_000,
-            categoryLimits: [.init(categoryID: category.id, monthlyMinor: 1_000, rolloverEnabled: true)],
-            effectiveMonth: date(2026, 8, 1)
-        )
-        _ = try await store.addManual(
-            merchant: "August", amountMinor: 400, purchasedAt: date(2026, 8, 10), categoryID: category.id, note: nil
-        )
-
-        let september = try await store.dashboard(for: date(2026, 9, 15))
-        let septemberCategory = try XCTUnwrap(september.byCategory.first { $0.categoryID == category.id })
-        XCTAssertEqual(septemberCategory.rolloverMinor, 600)
-        XCTAssertEqual(septemberCategory.availableMinor, 1_600)
-
-        _ = try await store.addManual(
-            merchant: "September", amountMinor: 1_800, purchasedAt: date(2026, 9, 10), categoryID: category.id, note: nil
-        )
-        let october = try await store.dashboard(for: date(2026, 10, 15))
-        XCTAssertEqual(october.byCategory.first { $0.categoryID == category.id }?.rolloverMinor, -200)
-        await store.close()
-    }
-
-    func testMonthlySnapshotIsImmutableAndGoalProgressIsPlanningOnly() async throws {
-        let (store, directory) = try makeStore()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let categories = try await store.categories()
-        let category = try XCTUnwrap(categories.first)
-        try await store.replaceBudgets(
-            monthlyTotalMinor: 5_000,
-            categoryLimits: [.init(
-                categoryID: category.id, monthlyMinor: 1_000,
-                goalMinor: 5_000, goalMonth: "2026-12"
-            )],
-            effectiveMonth: date(2026, 8, 1)
-        )
-        let august = try await store.dashboard(for: date(2026, 8, 15))
-        XCTAssertEqual(august.byCategory.first { $0.categoryID == category.id }?.goal?.plannedMinor, 1_000)
-        XCTAssertEqual(august.byCategory.first { $0.categoryID == category.id }?.goal?.suggestedMonthlyMinor, 1_000)
-
-        try await store.replaceBudgets(
-            monthlyTotalMinor: 9_000,
-            categoryLimits: [.init(categoryID: category.id, monthlyMinor: 2_000)],
-            effectiveMonth: date(2026, 8, 1)
-        )
-        let frozenAugust = try await store.dashboard(for: date(2026, 8, 15))
-        XCTAssertEqual(frozenAugust.totalBudgetMinor, 5_000)
-        XCTAssertEqual(frozenAugust.byCategory.first { $0.categoryID == category.id }?.budgetMinor, 1_000)
-        let september = try await store.dashboard(for: date(2026, 9, 15))
-        XCTAssertEqual(september.totalBudgetMinor, 9_000)
-        XCTAssertEqual(september.byCategory.first { $0.categoryID == category.id }?.budgetMinor, 2_000)
-        await store.close()
-    }
-
-    func testBudgetInputUsesMonthlyMinorAndAcceptsLegacyField() throws {
-        let modern = try JSONEncoder().encode(CategoryBudgetInput(categoryID: 1, monthlyMinor: 500, rolloverEnabled: true))
-        let modernJSON = try XCTUnwrap(String(data: modern, encoding: .utf8))
-        XCTAssertTrue(modernJSON.contains("\"monthlyMinor\":500"))
-        XCTAssertFalse(modernJSON.contains("monthlyLimitMinor"))
-
-        let legacy = Data(#"{"categoryID":1,"monthlyLimitMinor":700}"#.utf8)
-        XCTAssertEqual(try JSONDecoder().decode(CategoryBudgetInput.self, from: legacy).monthlyMinor, 700)
-    }
-
-    func testDashboardDoesNotBackfillHistoryOrFreezeFutureTemplate() async throws {
-        let (store, directory) = try makeStore()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let categories = try await store.categories()
-        let category = try XCTUnwrap(categories.first)
-        try await store.replaceBudgets(
-            monthlyTotalMinor: 5_000,
-            categoryLimits: [.init(categoryID: category.id, monthlyMinor: 1_000)],
-            effectiveMonth: date(2026, 8, 1)
-        )
-
-        let historical = try await store.dashboard(for: date(2026, 7, 1))
-        XCTAssertNil(historical.totalBudgetMinor)
-        XCTAssertTrue(historical.byCategory.isEmpty)
-
-        let firstFuturePreview = try await store.dashboard(for: date(2030, 1, 1))
-        XCTAssertEqual(firstFuturePreview.totalBudgetMinor, 5_000)
-        try await store.replaceBudgets(
-            monthlyTotalMinor: 9_000,
-            categoryLimits: [.init(categoryID: category.id, monthlyMinor: 2_000)],
-            effectiveMonth: date(2026, 8, 1)
-        )
-        let updatedFuturePreview = try await store.dashboard(for: date(2030, 1, 1))
-        XCTAssertEqual(updatedFuturePreview.totalBudgetMinor, 9_000)
-        XCTAssertEqual(updatedFuturePreview.byCategory.first?.budgetMinor, 2_000)
-        await store.close()
-    }
-
-    private func makeStore() throws -> (LedgerStore, URL) {
+final class LegacyBudgetBackupTests: XCTestCase {
+    func testLegacyBudgetsSurviveRestoreAndDashboardWithoutAffectingSpending() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        // These cases preview future budgets relative to August, independent of the test run date.
-        let august = date(2026, 8, 1)
-        return (try LedgerStore(databaseURL: directory.appendingPathComponent("ledger.sqlite3"), budgetNow: { august }), directory)
-    }
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try LedgerStore(databaseURL: directory.appendingPathComponent("ledger.sqlite3"))
+        let categories = try await store.categories()
+        let category = try XCTUnwrap(categories.first)
+        let empty = try await store.exportBackup()
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: empty) as? [String: Any])
+        var payload = try XCTUnwrap(object["payload"] as? [String: Any])
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
 
-    private func date(_ year: Int, _ month: Int, _ day: Int) -> Date {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "Australia/Sydney")!
-        return calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 12))!
+        for version in [1, 2] {
+            var item: [String: Any] = ["categoryID": category.id, "categoryName": category.name]
+            if version == 1 {
+                item["monthlyLimitMinor"] = 1_000
+                payload.removeValue(forKey: "budgetSnapshots")
+            } else {
+                item["monthlyMinor"] = 1_000
+                item["rolloverEnabled"] = true
+                item["rolloverStartMonth"] = "2026-08"
+                item["goalMinor"] = 5_000
+                item["goalStartMonth"] = "2026-08"
+                item["goalMonth"] = "2026-12"
+                payload["budgetSnapshots"] = [[
+                    "month": "2026-08", "monthlyTotalMinor": 4_000,
+                    "createdAt": "2026-08-01T00:00:00Z", "categories": [item]
+                ]] as [[String: Any]]
+            }
+            payload["budgets"] = ["monthlyTotalMinor": 5_000, "categories": [item]] as [String: Any]
+            object["schemaVersion"] = version
+            object["payload"] = payload
+            let data = try JSONSerialization.data(withJSONObject: object)
+            let expected = try decoder.decode(LedgerBackup.self, from: data).payload
+            try await store.restoreBackup(from: data)
+
+            let dashboard = try await store.dashboard()
+            XCTAssertTrue(dashboard.byCategory.isEmpty)
+            XCTAssertEqual(dashboard.confirmedExpenseMinor, 0)
+            let exported = try await store.exportBackup()
+            let restored = try decoder.decode(LedgerBackup.self, from: exported).payload
+            XCTAssertEqual(restored.budgets, expected.budgets)
+            XCTAssertEqual(restored.budgets.categories.first?.monthlyMinor, 1_000)
+            XCTAssertEqual(restored.budgetSnapshots, expected.budgetSnapshots ?? [])
+        }
+        await store.close()
     }
 }

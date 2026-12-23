@@ -66,14 +66,6 @@ final class ScheduledBillTests: XCTestCase {
             merchantName: "Rent", expectedAmountMinor: 100_000,
             frequency: .monthly, nextDueDate: "2026-09-01"
         )
-        let categories = try await source.categories()
-        let category = try XCTUnwrap(categories.first)
-        try await source.replaceBudgets(
-            monthlyTotalMinor: 200_000,
-            categoryLimits: [.init(categoryID: category.id, monthlyMinor: 50_000)],
-            effectiveMonth: date(2026, 8, 1)
-        )
-
         let data = try await source.exportBackup()
         let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(object["schemaVersion"] as? Int, 2)
@@ -82,8 +74,8 @@ final class ScheduledBillTests: XCTestCase {
         XCTAssertTrue(restoredSuggestions.isEmpty)
         let restoredBills = try await destination.scheduledBills()
         XCTAssertEqual(restoredBills.first?.merchantName, "Rent")
-        let restoredDashboard = try await destination.dashboard(for: date(2026, 8, 15))
-        XCTAssertEqual(restoredDashboard.totalBudgetMinor, 200_000)
+        let restoredDashboard = try await destination.dashboard(for: date(2026, 9, 15))
+        XCTAssertEqual(restoredDashboard.scheduledRemainingMinor, 100_000)
 
         var legacy = object
         legacy["schemaVersion"] = 1
