@@ -1,13 +1,64 @@
-# EchoRecord — Mac 自动短信记账
+# EchoRecord — Mac 短信记账与 iPhone 离线账本
 
-EchoRecord 是一个免费、本地运行的 macOS 14+ 菜单栏记账工具。它在用户明确授予权限后，以只读方式扫描 Mac 的 Messages 数据库，识别中国银行信用卡消费短信，将交易放入待确认队列，并通过 iPhone 个人热点提供私有手机网页。
+Mac 版（macOS 14+）负责只读扫描 Messages、解析中国银行信用卡消费短信，并保存主账本。iPhone 版（iOS 17+）使用 SwiftUI，提供概览、待确认和流水三个页面，浅色采用蓝白配色，深色采用灰紫配色，均跟随系统。手机也可以继续使用原来的本地网页。
 
-项目不包含 iPhone 原生 App，因此不受免费 iOS Personal Team 七天 provisioning profile 的限制；所有短信和账本数据都保存在自己的 Mac 上，不使用 iCloud、外部服务器或第三方 AI。
+## 使用前注意事项
+
+> **换机、卸载、换签名账户或恢复 Mac 备份前，请先同步。** 确认 iPhone 的“待上传”已清空，并在 Mac 账本中核对最近几笔流水。未上传的记录只在这台 iPhone 上，且不随系统备份恢复。
+
+- **使用配套版本。** 本分支同时提供 Mac 和 iPhone 源码。请从同一分支构建两端，先更新并启动 Mac 版。升级 Mac 前可从账本网页导出 JSON 备份，备份含短信原文，请妥善保管。
+- **只在可信网络同步。** 账本使用未加密的 HTTP。建议使用自己的 iPhone 热点，避免公共 Wi-Fi，不要将端口 `8787` 映射到公网。首次连接会把本机待上传记录发往所选 Mac，请先核对地址。
+- **区分两种连接。** Sideloadly 通过 USB 或已配置的 Wi-Fi 连接为 App 续签。账本同步由 EchoRecord 单独完成，需要 Mac 端运行、两端网络互通，并在 iPhone 上允许“本地网络”访问。
+- **核对短信交易。** Mac 负责解析短信，iPhone 只同步交易。手动补记过的消费可能再次出现在“待确认”中，请核对商户、日期和金额，避免重复入账。当前支持中国银行特定格式的 AUD 消费短信，日期按悉尼时区计算。
+
+## iPhone 原生版
+
+### 构建与安装
+
+请先按[生成 Xcode 工程](#生成-xcode-工程)中的步骤克隆本分支并安装 XcodeGen。以下命令在仓库根目录执行，需要 Xcode 和 iOS SDK。模拟器测试还需要对应的 iOS Simulator 运行时。
+
+```sh
+make release         # 配套 Mac 版本
+make ipa             # build/ios/EchoRecord.ipa
+make ios-test        # 默认使用 iPhone 16 Pro 模拟器
+make ios-analyze
+```
+
+如需其他模拟器，运行 `make ios-test IOS_DESTINATION='platform=iOS Simulator,id=模拟器UUID'`。运行 `make ios-project` 后，打开 `EchoRecordiOS.xcodeproj`，选择 EchoRecord 方案即可调试。iPhone 工程只依赖系统框架，与 Mac 共用交易和接口模型。
+
+### 真机安装与自动续签
+
+`make ipa` 导出未签名的 iPhone 真机包，需要签名后才能安装。也可以直接在 Xcode 中选择自己的开发团队和已连接的 iPhone 运行。
+
+1. 使用 [Sideloadly](https://sideloadly.io/) 时，先确认软件来源和 macOS 验证结果。若系统无法验证发布者，请先核实风险，不要关闭系统安全保护。
+2. 用数据线连接并解锁 iPhone，确认信任自己的 Mac。在 Sideloadly 中选择这台设备，导入 `build/ios/EchoRecord.ipa`，勾选 **AutoRefresh**，再点 **Start**。只在本机完成签名验证，切勿在 GitHub Issue 或截图中公开密码、验证码、账本 PIN 或配对二维码。
+3. 首次启动若提示需要开发者模式，按系统提示在“设置 → 隐私与安全性 → 开发者模式”中开启，重启后确认。若提示开发者未受信任，到“设置 → 通用 → VPN 与设备管理”核对开发者身份，只信任自己的签名账户。
+4. 免费个人签名通常有效 **7 天**。安装后检查 Sideloadly 的自动刷新列表中是否有 EchoRecord。保持后台服务运行，并在到期前让 Mac 开机、联网，确保能通过 USB 或已配置的 Wi-Fi 识别 iPhone。可在访达的设备“通用”页面勾选“接入 Wi-Fi 时显示此 iPhone”并应用。
+
+**勾选 AutoRefresh 后仍要检查续签结果。** 如果 App 到期无法打开，先用 USB 连接，检查后台服务和刷新记录。需要重新签名时，保留原 App，使用相同的签名账户和应用标识尝试覆盖安装，避免先删除本机数据。
+
+### 首次同步
+
+1. 运行同一版本的 Mac 端。让 Mac 连接 iPhone 个人热点，或让两端处于同一可信私有网络。仅本机地址 `127.0.0.1` 无法用于手机连接。
+2. 在 Mac 菜单栏的 EchoRecord 中选择“设置与更多” → “复制账本地址”，点击“网页 PIN”旁的“显示”。二维码用于原来的 Safari 网页。
+3. 在 iPhone 点右上角的 Mac 图标，输入账本地址和六位 PIN，点“连接并同步”，并允许访问本地网络。地址支持 `.local` 主机名或私网 IPv4，端口为 8787。
+4. 在“流水”中点“手动记账”。即使没有网络也会先保存在设备上并标为“待上传”。短信交易的确认和忽略需要在线。
+
+登录后，每次回到前台、在前台每隔一分钟、添加流水或下拉刷新时，App 都会尝试同步。离线时可以查看上次同步的分类、已确认流水、待确认交易及本机待上传记录。固定账单、备份恢复和修改已确认交易仍在网页操作。
+
+### 常见问题
+
+| 现象 | 处理方法 |
+| --- | --- |
+| 找不到 Mac 或提示连接失败 | 确认 Mac 已唤醒并运行 EchoRecord，检查 iPhone 的本地网络权限。在 Mac 端选择“设置与更多 → 刷新地址”。若 `.local` 无法解析，改用菜单中当前显示的私网 IPv4 地址。 |
+| 重新打开后要求输入 PIN | iPhone 只在内存中保留登录会话。应用进程结束或会话过期后，请重新输入 Mac 菜单栏显示的六位网页 PIN。 |
+| 上传中断，仍显示“待上传” | 重新连接原账本并下拉刷新。重试会沿用同一笔交易的编号，Mac 会去重，无需再记一笔。 |
+| 恢复备份后提示账本已变更 | 整体恢复会更换账本标识。先核对并另行保存待上传记录，确认无遗漏后再移除本机队列，选择“断开并清除缓存”，重新连接。移除本机记录不会撤销已上传的交易。 |
+| 有银行短信但未出现待确认记录 | 先检查 Mac 的“信息”能否收到该短信，再检查完全磁盘访问、扫描状态及支持的短信格式。 |
 
 ## 当前实现状态
 
-第一版功能已经实现：
-
+- SwiftUI iPhone 原生端、离线流水和局域网双向同步。
 - SwiftUI `MenuBarExtra` 菜单栏应用。
 - 登录后自动启动、暂停/立即扫描、扫描状态与错误提示。
 - 每 10 秒增量读取 `~/Library/Messages/chat.db`，扫描游标持久化；识别 `95566`、`+8695566`、`+86（955）66` 等中国银行号码格式。
@@ -36,12 +87,12 @@ EchoRecord 是一个免费、本地运行的 macOS 14+ 菜单栏记账工具。�
 2. Apple 的短信转发功能将 SMS 同步到同一 Apple Account 下的 Mac。
 3. EchoRecord 在 Mac 上发现新短信并提取金额、商户、日期和卡尾号。
 4. 识别结果进入待确认状态，不直接污染正式账本。
-5. Mac 连接 iPhone 个人热点后，用户在 iPhone Safari 中打开私有网页。
+5. Mac 连接 iPhone 个人热点后，用户打开 iPhone 原生应用同步，或使用 Safari 私有网页。
 6. 用户确认商户和分类，交易才计入月度统计。
 
 ### 首版边界
 
-- Mac 和 iPhone 必须使用同一 Apple Account，并已开启短信转发。
+- 使用短信转发时，Mac 和 iPhone 必须使用同一 Apple Account，并已开启短信转发。
 - 使用手机网页时，Mac 和 iPhone在身边，Mac 连接该 iPhone 的个人热点。
 - 不支持手机在外、Mac 留在家中的远程访问。
 - 只支持 AUD，不进行多币种或汇率换算。
@@ -63,6 +114,7 @@ flowchart LR
     G -->|"用户确认"| H["正式账本与统计"]
     E --> I["Hummingbird 本地服务"]
     I -->|"个人热点"| J["iPhone Safari"]
+    I <-->|"本地 HTTP"| K["iPhone SwiftUI 与离线队列"]
 ```
 
 ### macOS 菜单栏程序
@@ -146,6 +198,8 @@ flowchart LR
 | GET | `/api/status` | 查询当前网页会话 |
 | POST | `/api/login` | 使用 6 位 PIN 登录 |
 | POST | `/api/logout` | 注销当前会话 |
+| GET | `/api/mobile/info` | 查询当前账本标识和同步协议版本 |
+| POST | `/api/mobile/manual` | 校验账本并按交易 UUID 幂等入账 |
 | GET | `/api/dashboard` | 指定月份的实际支出、固定账单、分类和商户汇总及六个月趋势 |
 | GET | `/api/categories` | 分类列表 |
 | GET | `/api/pending` | 分页查询待确认交易 |
@@ -197,7 +251,7 @@ flowchart LR
 
 ```bash
 brew install xcodegen
-git clone https://github.com/eason241008/EchoRecord.git
+git clone --branch feature/simplify-ledger https://github.com/eason241008/EchoRecord.git
 cd EchoRecord
 make project
 open MacSMSLedger.xcodeproj
@@ -220,10 +274,10 @@ Release App 位于 `build/DerivedData/Build/Products/Release/EchoRecord.app`。`
 2. 将 App 复制到 `/Applications`，从该位置重新打开。
 3. 打开“系统设置 → 隐私与安全性 → 完全磁盘访问”。
 4. 为 `/Applications` 中的“EchoRecord”开启权限并重启 App。
-5. 在 iPhone 中打开“设置 → 信息 → 短信转发”，允许这台 Mac 接收短信。
+5. 在 iPhone 设置中搜索“短信转发”，允许这台 Mac 接收短信。
 6. 在 Mac Messages 中确认已经使用同一 Apple Account 登录。
 7. 需要手机访问时，让 Mac 连接 iPhone 个人热点，等待自动检测。必要时从“设置与更多”选择“刷新地址”。
-8. 点击“手机配对”，用 iPhone 扫描一次性二维码。收起后再次展开会生成新码。
+8. 如使用 Safari，点“手机配对”并扫描一次性二维码。如使用原生 App，请按[首次同步](#首次同步)步骤连接。
 
 登录项功能要求 App 位于 `/Applications`。如果在 Xcode DerivedData 路径直接运行，`SMAppService` 可能无法注册登录启动。
 
@@ -292,7 +346,7 @@ make test
 - “完全磁盘访问”是 macOS 的广泛系统权限；EchoRecord 的实现只读取 Messages 数据库，但用户仍应只运行自己检查和构建的代码。
 - Messages 数据库属于 Apple 的非公开实现细节，不保证跨 macOS 版本兼容。
 - 本项目不是银行官方产品，不应作为审计、报税或争议处理的唯一记录。
-- 删除 App 不等于删除 `Application Support` 中的账本；需要清理时应先导出备份，再手动处理数据文件。
+- 删除 Mac 版 App 不等于删除 Mac 的 `Application Support` 中的账本；需要清理时应先导出备份，再手动处理数据文件。
 - 不要将个人账本数据库、真实短信样本、PIN、配对 URL 或导出文件提交到 Git。
 - JSON v2 备份包含银行短信原文、完整账本和固定账单，也可能包含旧版预算记录，属于敏感明文文件。只应保存在自己控制的设备中，不要上传网盘、发送给他人或提交到 Git。恢复接口兼容项目先前导出的 v1 完整备份；未知的新版本仍会被拒绝。
 - JSON 整体恢复首版只承诺同一台 Mac、同一 Messages 数据源；它不会恢复 Keychain PIN、配对令牌、会话或网络地址。
@@ -309,7 +363,12 @@ MacSMSLedger/
 ├── Views/                   # 菜单栏和二维码界面
 └── Resources/Web/           # 手机网页 HTML/CSS/JavaScript
 MacSMSLedgerTests/           # 模拟数据库和业务测试
-Config/Info.plist            # App 与隐私说明
+EchoRecordiOS/               # SwiftUI 界面、本地缓存与同步客户端
+EchoRecordiOSTests/          # 客户端与离线恢复测试
+EchoRecordiOSUITests/        # 模拟器记账和重启测试
+ios.yml                      # iOS 独立工程定义
+Config/Info-iOS.plist        # iPhone 本地网络权限与应用信息
+Config/Info.plist            # Mac App 与隐私说明
 project.yml                  # XcodeGen 工程定义
 Makefile                     # 生成工程、测试和清理命令
 ```
