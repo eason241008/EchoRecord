@@ -18,6 +18,26 @@ struct ConfirmTransactionRequest: Codable, Sendable {
     let rememberMerchant: Bool?
 }
 
+struct MobileLedgerInfo: Codable, Sendable {
+    let ledgerID: UUID
+    let version: Int
+
+    init(ledgerID: UUID) {
+        self.ledgerID = ledgerID
+        self.version = 1
+    }
+}
+
+struct MobileManualRequest: Codable, Sendable {
+    let ledgerID: UUID
+    let id: UUID
+    let merchant: String
+    let amountMinor: Int64
+    let purchasedDate: String
+    let categoryID: Int64?
+    let note: String?
+}
+
 struct TransactionInput: Codable, Sendable {
     let merchant: String
     let amountMinor: Int64

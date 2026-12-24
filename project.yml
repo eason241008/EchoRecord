@@ -42,7 +42,7 @@ targets:
         LSMinimumSystemVersion: "14.0"
         LSUIElement: true
         NSAppDataUsageDescription: EchoRecord 需要只读访问“信息”数据库，以识别中国银行信用卡消费短信。应用不会修改或删除任何短信。
-        NSLocalNetworkUsageDescription: EchoRecord 需要在你的个人热点局域网中提供账本网页，仅供已配对的 iPhone 访问。
+        NSLocalNetworkUsageDescription: EchoRecord 需要通过你的个人热点或可信局域网与 iPhone 同步账本并提供账本网页。
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.local.MacSMSLedger
@@ -59,6 +59,7 @@ targets:
     platform: macOS
     sources:
       - path: MacSMSLedgerTests
+      - path: EchoRecordiOS/Sync
     dependencies:
       - target: MacSMSLedger
     settings:

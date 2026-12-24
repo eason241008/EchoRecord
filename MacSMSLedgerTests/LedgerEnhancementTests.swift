@@ -45,6 +45,43 @@ final class LedgerEnhancementTests: XCTestCase {
         await store.close()
     }
 
+    func testMobileLedgerIdentityAndReceiptsSurviveRelaunchButNotRestore() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("ledger.sqlite3")
+        let original = try LedgerStore(databaseURL: url)
+        let ledgerID = try await original.mobileLedgerID()
+        let input = MobileManualRequest(
+            ledgerID: ledgerID, id: UUID(), merchant: "书店", amountMinor: 100,
+            purchasedDate: "2026-08-13", categoryID: nil, note: nil
+        )
+        let inserted = try await original.addMobileManual(input)
+        XCTAssertTrue(inserted)
+        await original.close()
+
+        let reopened = try LedgerStore(databaseURL: url)
+        let sameLedgerID = try await reopened.mobileLedgerID()
+        XCTAssertEqual(sameLedgerID, ledgerID)
+        let duplicate = try await reopened.addMobileManual(input)
+        XCTAssertFalse(duplicate)
+        let backup = try await reopened.exportBackup()
+        XCTAssertFalse(String(decoding: backup, as: UTF8.self).contains(ledgerID.uuidString))
+        try await reopened.restoreBackup(from: backup)
+        let newID = try await reopened.mobileLedgerID()
+        XCTAssertNotEqual(newID, ledgerID)
+        let collision = MobileManualRequest(
+            ledgerID: newID, id: input.id, merchant: "使用已存在的交易编号", amountMinor: 101,
+            purchasedDate: "2026-08-13", categoryID: nil, note: nil
+        )
+        do {
+            _ = try await reopened.addMobileManual(collision)
+            XCTFail("恢复后已有的交易不得被覆盖")
+        } catch MobileSyncConflict.duplicateID { }
+        let transactions = try await reopened.transactions(state: .confirmed)
+        XCTAssertEqual(transactions.map(\.amountMinor), [100])
+        await reopened.close()
+    }
+
     func testKeysetPaginationAndDateFilteringAreStable() async throws {
         let (store, directory) = try makeStore()
         defer { try? FileManager.default.removeItem(at: directory) }

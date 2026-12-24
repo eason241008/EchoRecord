@@ -15,14 +15,14 @@ final class WebAPIIntegrationTests: XCTestCase {
         case socketSetup
     }
 
-    private typealias TestBody = @Sendable (
+    typealias TestBody = @Sendable (
         URL,
         LedgerStore,
         AuthenticationService,
         WebServerController
     ) async throws -> Void
 
-    private func withTestServer(_ body: TestBody) async throws {
+    func withTestServer(_ body: TestBody) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let keychain = KeychainStore(service: "com.local.MacSMSLedger.tests.\(UUID().uuidString)")
         do {
@@ -146,6 +146,76 @@ final class WebAPIIntegrationTests: XCTestCase {
             XCTAssertEqual(edit.response.statusCode, 200)
             let updated = try await store.transactions(state: .confirmed)
             XCTAssertEqual(updated.first { $0.id == entry.id }?.merchantNormalized, "Cafe 2")
+        }
+    }
+
+    func testMobileManualUploadsAreAuthenticatedAndIdempotent() async throws {
+        try await withTestServer { baseURL, store, authentication, _ in
+            let read = try await Self.request(baseURL: baseURL, path: "/api/mobile/info")
+            let write = try await Self.request(baseURL: baseURL, path: "/api/mobile/manual", method: "POST")
+            XCTAssertEqual(read.response.statusCode, 401)
+            XCTAssertEqual(write.response.statusCode, 401)
+
+            let cookie = try await self.login(baseURL: baseURL, authentication: authentication)
+            let info = try await Self.request(baseURL: baseURL, path: "/api/mobile/info", cookie: cookie)
+            XCTAssertEqual(info.response.statusCode, 200)
+            let data = try XCTUnwrap(JSONSerialization.jsonObject(with: info.data) as? [String: Any])
+            XCTAssertEqual(data["version"] as? Int, 1)
+            let ledgerID = try XCTUnwrap(data["ledgerID"] as? String)
+            XCTAssertNotNil(UUID(uuidString: ledgerID))
+
+            let id = UUID().uuidString
+            let categories = try await store.categories()
+            let category = try XCTUnwrap(categories.first)
+            let entry: [String: Any] = [
+                "ledgerID": ledgerID, "id": id, "merchant": " Cafe ", "amountMinor": 945,
+                "purchasedDate": "2026-10-04", "categoryID": category.id, "note": "离线"
+            ]
+            func upload(_ changes: [String: Any] = [:]) async throws -> HTTPResult {
+                try await Self.request(
+                    baseURL: baseURL, path: "/api/mobile/manual", method: "POST", cookie: cookie,
+                    json: entry.merging(changes) { _, new in new }
+                )
+            }
+
+            let wrongLedger = try await upload(["ledgerID": UUID().uuidString])
+            XCTAssertEqual(wrongLedger.response.statusCode, 409)
+            for invalid in [
+                ["id": "bad"], ["amountMinor": 0], ["merchant": " "], ["categoryID": -1],
+                ["purchasedDate": "2026-02-30"], ["note": String(repeating: "a", count: 301)]
+            ] as [[String: Any]] {
+                let failed = try await upload(invalid)
+                XCTAssertEqual(failed.response.statusCode, 400)
+            }
+            let created = try await upload()
+            XCTAssertEqual(created.response.statusCode, 201)
+            XCTAssertEqual(try Self.decode(CreateResponse.self, from: created.data).id, id)
+            let replay = try await upload(["id": id.lowercased()])
+            XCTAssertEqual(replay.response.statusCode, 200)
+            XCTAssertEqual(try Self.decode(CreateResponse.self, from: replay.data).id, id)
+            let conflict = try await upload(["amountMinor": 946])
+            XCTAssertEqual(conflict.response.statusCode, 409)
+            let confirmed = try await store.transactions(state: .confirmed)
+            XCTAssertEqual(confirmed.map(\.id), [id])
+            XCTAssertEqual(confirmed.first?.merchantNormalized, "Cafe")
+            XCTAssertEqual(confirmed.first?.categoryID, category.id)
+            XCTAssertEqual(confirmed.first?.amountMinor, 945)
+            XCTAssertEqual(confirmed.first?.note, "离线")
+            let day = try await Self.request(
+                baseURL: baseURL, path: "/api/transactions?from=2026-10-04&to=2026-10-04", cookie: cookie
+            )
+            XCTAssertEqual(try Self.decode(TransactionPage.self, from: day.data).items.map(\.id), [id])
+
+            try await store.deleteTransaction(id: id)
+            let afterDeletion = try await upload()
+            XCTAssertEqual(afterDeletion.response.statusCode, 200)
+            let remaining = try await store.transactions(state: .confirmed)
+            XCTAssertTrue(remaining.isEmpty)
+
+            let backup = try await store.exportBackup()
+            try await store.restoreBackup(from: backup)
+            let stale = try await upload(["id": UUID().uuidString])
+            XCTAssertEqual(stale.response.statusCode, 409)
         }
     }
 

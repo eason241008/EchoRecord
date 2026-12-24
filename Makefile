@@ -40,3 +40,27 @@ verify: build release test analyze
 clean:
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) \
 		-derivedDataPath $(DERIVED_DATA) clean
+
+.PHONY: ios-project ios-test ios-analyze ipa
+IOS_DESTINATION ?= platform=iOS Simulator,name=iPhone 16 Pro
+IOS_BUILD := xcodebuild -project EchoRecordiOS.xcodeproj -scheme EchoRecord
+IOS_SIM := $(IOS_BUILD) -destination '$(IOS_DESTINATION)' -derivedDataPath build/ios/Sim
+
+ios-project:
+	xcodegen generate --spec ios.yml
+
+ios-test: ios-project
+	$(IOS_SIM) -parallel-testing-enabled NO test
+
+ios-analyze: ios-project
+	$(IOS_SIM) analyze
+
+ipa: ios-project
+	$(IOS_BUILD) -configuration Release -destination 'generic/platform=iOS' \
+		-derivedDataPath build/ios/Device CODE_SIGNING_ALLOWED=NO clean build
+	@set -eu; stage=$$(mktemp -d build/ios/export.XXXXXX); \
+		trap 'rm -rf "$$stage"' EXIT; \
+		ditto build/ios/Device/Build/Products/Release-iphoneos/EchoRecord.app "$$stage/Payload/EchoRecord.app"; \
+		ditto -c -k --norsrc --keepParent "$$stage/Payload" "$$stage/EchoRecord.ipa"; \
+		unzip -tq "$$stage/EchoRecord.ipa"; \
+		mv "$$stage/EchoRecord.ipa" build/ios/EchoRecord.ipa

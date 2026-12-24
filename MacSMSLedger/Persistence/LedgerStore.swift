@@ -1,6 +1,18 @@
 import CryptoKit
 import Foundation
 
+enum MobileSyncConflict: LocalizedError {
+    case differentLedger
+    case duplicateID
+
+    var errorDescription: String? {
+        switch self {
+        case .differentLedger: return "账本已切换或恢复，请重新核对同步目标"
+        case .duplicateID: return "交易编号已被其他记录使用"
+        }
+    }
+}
+
 actor LedgerStore {
     private static let databaseSchemaVersion = 4
     private static let maximumBackupSize = 50 * 1_024 * 1_024
@@ -162,6 +174,10 @@ actor LedgerStore {
                 ON transactions(state, purchased_at DESC, id DESC);
             INSERT OR IGNORE INTO metadata(key, value) VALUES('dataset_revision', '0');
             """)
+
+            let mobileID = try database.prepare("INSERT OR IGNORE INTO metadata(key, value) VALUES('mobile_ledger_id', ?)")
+            try mobileID.bind(UUID().uuidString, at: 1)
+            _ = try mobileID.step()
 
             let defaults = [
                 ("餐饮", "#EF4444"), ("交通", "#F59E0B"), ("购物", "#8B5CF6"),
@@ -441,11 +457,68 @@ actor LedgerStore {
         guard sqliteChanges() > 0 else { throw LedgerError.invalidState }
     }
 
+    func mobileLedgerID() throws -> UUID {
+        guard let value = try metadataValue(for: "mobile_ledger_id"), let id = UUID(uuidString: value) else {
+            throw LedgerError.database("账本同步标识无效")
+        }
+        return id
+    }
+
+    /// Store the original request digest independently of the editable transaction. A lost
+    /// response can then be retried even after the user edits or deletes the transaction.
+    func addMobileManual(_ input: MobileManualRequest) throws -> Bool {
+        let id = input.id.uuidString
+        let key = "mobile_manual.\(id)"
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let digest = Self.sha256(String(decoding: try encoder.encode(input), as: UTF8.self))
+        return try database.inTransaction {
+            guard try mobileLedgerID() == input.ledgerID else { throw MobileSyncConflict.differentLedger }
+            if let saved = try metadataValue(for: key) {
+                guard saved == digest else { throw MobileSyncConflict.duplicateID }
+                return false
+            }
+            let occupied = try database.prepare("SELECT 1 FROM transactions WHERE id = ?")
+            try occupied.bind(id, at: 1)
+            guard try !occupied.step() else { throw MobileSyncConflict.duplicateID }
+            guard input.merchant.count <= 120, !input.merchant.utf8.contains(0),
+                  (input.note?.count ?? 0) <= 300, input.note?.utf8.contains(0) != true else {
+                throw LedgerError.invalidInput("商户或备注无效")
+            }
+            guard input.amountMinor <= 99_999_999_999 else { throw LedgerError.invalidInput("金额过大") }
+            if let categoryID = input.categoryID {
+                let category = try database.prepare("SELECT 1 FROM categories WHERE id = ?")
+                try category.bind(categoryID, at: 1)
+                guard try category.step() else { throw LedgerError.invalidInput("分类不存在") }
+            }
+            let day = try Self.parseLedgerDate(input.purchasedDate)
+            guard let purchasedAt = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: day) else {
+                throw LedgerError.invalidInput("交易日期无效")
+            }
+            try insertManual(
+                id: id, merchant: input.merchant, amountMinor: input.amountMinor,
+                purchasedAt: purchasedAt, categoryID: input.categoryID, note: input.note
+            )
+            try setMetadataValue(digest, for: key)
+            return true
+        }
+    }
+
     func addManual(merchant: String, amountMinor: Int64, purchasedAt: Date, categoryID: Int64?, note: String?) throws -> String {
+        let id = UUID().uuidString
+        try insertManual(
+            id: id, merchant: merchant, amountMinor: amountMinor,
+            purchasedAt: purchasedAt, categoryID: categoryID, note: note
+        )
+        return id
+    }
+
+    private func insertManual(
+        id: String, merchant: String, amountMinor: Int64, purchasedAt: Date, categoryID: Int64?, note: String?
+    ) throws {
         let cleanMerchant = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanMerchant.isEmpty else { throw LedgerError.invalidInput("商户不能为空") }
         guard amountMinor > 0 else { throw LedgerError.invalidInput("金额必须大于零") }
-        let id = UUID().uuidString
         let now = isoFormatter.string(from: Date())
         let statement = try database.prepare("""
             INSERT INTO transactions(
@@ -464,7 +537,6 @@ actor LedgerStore {
             .bind(now, at: 8)
             .bind(now, at: 9)
         _ = try statement.step()
-        return id
     }
 
     func updateTransaction(
@@ -865,6 +937,8 @@ actor LedgerStore {
             try restoreDismissedScheduledBillMerchantKeys(backup.payload.dismissedScheduledBillMerchantKeys ?? [])
             try setMetadataValue(String(backup.payload.metadata.lastScannedRowID), for: "last_scanned_rowid")
             try setMetadataValue(String(nextRevision.partialValue), for: "dataset_revision")
+            // The restored data must not accept queued uploads targeting the previous ledger.
+            try setMetadataValue(UUID().uuidString, for: "mobile_ledger_id")
 
             let foreignKeys = try database.prepare("PRAGMA foreign_key_check")
             guard try !foreignKeys.step() else { throw LedgerError.invalidInput("备份包含无效的关联关系") }
@@ -897,10 +971,14 @@ actor LedgerStore {
         try metadataInt64(for: "dataset_revision") ?? 0
     }
 
-    private func metadataInt64(for key: String) throws -> Int64? {
+    private func metadataValue(for key: String) throws -> String? {
         let statement = try database.prepare("SELECT value FROM metadata WHERE key = ?")
         try statement.bind(key, at: 1)
-        guard try statement.step(), let value = statement.string(at: 0) else { return nil }
+        return try statement.step() ? statement.string(at: 0) : nil
+    }
+
+    private func metadataInt64(for key: String) throws -> Int64? {
+        guard let value = try metadataValue(for: key) else { return nil }
         guard let parsed = Int64(value) else { throw LedgerError.database("元数据 \(key) 无效") }
         return parsed
     }

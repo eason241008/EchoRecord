@@ -173,6 +173,25 @@ actor WebServerController {
             return jsonResponse(APIMessage(message: "已退出"), clearSession: true)
         }
 
+        router.get("/api/mobile/info") { request, _ -> Response in
+            guard await isAuthenticated(request, using: authentication) else { return unauthorizedResponse() }
+            do { return jsonResponse(MobileLedgerInfo(ledgerID: try await store.mobileLedgerID())) }
+            catch { return ledgerErrorResponse(error) }
+        }
+
+        router.post("/api/mobile/manual") { request, context -> Response in
+            guard await isAuthenticated(request, using: authentication) else { return unauthorizedResponse() }
+            let input: MobileManualRequest
+            do { input = try await request.decode(as: MobileManualRequest.self, context: context) }
+            catch { return errorResponse("手动记账请求格式无效", status: .badRequest) }
+            do {
+                let inserted = try await store.addMobileManual(input)
+                return jsonResponse(CreateResponse(id: input.id.uuidString), status: inserted ? .created : .ok)
+            } catch let conflict as MobileSyncConflict {
+                return errorResponse(conflict.localizedDescription, status: .conflict)
+            } catch { return ledgerErrorResponse(error) }
+        }
+
         router.get("/api/dashboard") { request, _ -> Response in
             guard await isAuthenticated(request, using: authentication) else { return unauthorizedResponse() }
             do {

@@ -27,6 +27,6 @@
 	<key>NSAppDataUsageDescription</key>
 	<string>EchoRecord 需要只读访问“信息”数据库，以识别中国银行信用卡消费短信。应用不会修改或删除任何短信。</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>EchoRecord 需要在你的个人热点局域网中提供账本网页，仅供已配对的 iPhone 访问。</string>
+	<string>EchoRecord 需要通过你的个人热点或可信局域网与 iPhone 同步账本并提供账本网页。</string>
 </dict>
 </plist>
